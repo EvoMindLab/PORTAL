@@ -19,7 +19,7 @@ def choose_pdf_path(parent: QWidget, default_name: str) -> Path | None:
         return None
     path = Path(out_path)
     if path.suffix.lower() != ".pdf":
-        path = path.with_suffix(".pdf")
+        path = path.with_name(f"{path.name}.pdf")
     return path
 
 

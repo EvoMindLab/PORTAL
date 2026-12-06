@@ -236,15 +236,18 @@ def formula_image_label(formula: str) -> QLabel:
     font.setItalic(True)
     sub_font = QFont(font)
     sub_font.setPointSize(9)
-    line_tokens = [formula_tokens(line) for line in str(formula).splitlines()]
+    line_tokens = [formula_tokens(line) for line in str(formula).splitlines()] or [[]]
     metrics = QFontMetrics(font)
     sub_metrics = QFontMetrics(sub_font)
     text_width = max(
-        sum(
-            (sub_metrics if kind == "sub" else metrics).horizontalAdvance(text)
-            for kind, text in tokens
-        )
-        for tokens in line_tokens
+        (
+            sum(
+                (sub_metrics if kind == "sub" else metrics).horizontalAdvance(text)
+                for kind, text in tokens
+            )
+            for tokens in line_tokens
+        ),
+        default=0,
     )
     width = max(420, text_width + 32)
     line_height = metrics.height() + 8
@@ -325,7 +328,7 @@ def plain_math_header(text: str) -> str:
     display = math_text(text)
     display = display.replace("<sup>+</sup>", "+")
     display = display.replace("<sup>-</sup>", "-")
-    return re.sub(r"<sub>(.*?)</sub>", r"", display)
+    return re.sub(r"<sub>(.*?)</sub>", r"\1", display)
 
 
 def mode_entries(modes: Optional[List[str]]) -> list[tuple[str, str]]:
@@ -342,8 +345,8 @@ def mode_entries(modes: Optional[List[str]]) -> list[tuple[str, str]]:
         "Fixed Unit Scale (κ=1)": "sets every anisotropy value to 1.0.",
         # Transform inner-parameter modes
         "Independent random": "samples each component and dimension independently.",
-        "Component-shared": "uses one sampled value across all dimensions of one component.",
-        "Dimension-shared": "uses one sampled value per dimension, shared across components.",
+        "Component-shared": "uses one sampled value per dimension, shared across components.",
+        "Dimension-shared": "uses one sampled value across all dimensions of one component.",
         "Global shared": "uses one sampled value everywhere.",
         "Beta distribution": "draws values from a beta-shaped distribution between min and max.",
         "Linspace with permutation": "spreads values across the range and shuffles their order.",

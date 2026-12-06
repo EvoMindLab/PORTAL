@@ -15,6 +15,7 @@ Pending Tasks column.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass
 from typing import Any
@@ -24,7 +25,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QButtonGroup, QCheckBox, QFileDialog, QFrame,
     QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QPushButton, QRadioButton, QSizePolicy, QComboBox,
+    QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QComboBox,
     QVBoxLayout, QWidget,
 )
 
@@ -82,6 +83,7 @@ class TaskSettingsPanel(QFrame):
         self._syncing_fe_budget = False
         # name → (kind, widget) for the algorithm-parameter card.
         self._param_widgets: dict[str, tuple[str, QWidget]] = {}
+        self._param_specs: dict[str, ParamSpec] = {}
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(2, 2, 2, 2)
@@ -104,13 +106,15 @@ class TaskSettingsPanel(QFrame):
         setup_grid.setVerticalSpacing(8)
         setup_grid.setColumnMinimumWidth(0, _FORM_LABEL_WIDTH)
         setup_grid.setColumnStretch(0, 0)
-        setup_grid.setColumnStretch(1, 0)
+        setup_grid.setColumnStretch(1, 1)
         setup_grid.setColumnStretch(2, 0)
-        setup_grid.setColumnStretch(3, 1)
 
         setup_grid.addWidget(QLabel("Problem instance:"), 0, 0)
         self.problem_combo = NoWheelComboBox()
-        self.problem_combo.setFixedWidth(_SETUP_COMBO_WIDTH)
+        self.problem_combo.setMinimumWidth(120)
+        self.problem_combo.setMaximumWidth(_SETUP_COMBO_WIDTH)
+        self.problem_combo.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.problem_combo.setMinimumContentsLength(6)
         self.problem_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -128,11 +132,14 @@ class TaskSettingsPanel(QFrame):
         self.load_btn.setToolTip(
             "Load one or more unified PORTAL instance JSON files.")
         self.load_btn.clicked.connect(self._on_load_clicked)
-        setup_grid.addWidget(self.load_btn, 1, 1)
+        setup_grid.addWidget(self.load_btn, 1, 1, alignment=Qt.AlignmentFlag.AlignLeft)
 
         setup_grid.addWidget(QLabel("Source:"), 2, 0)
         self.algorithm_source_combo = NoWheelComboBox()
-        self.algorithm_source_combo.setFixedWidth(_SETUP_COMBO_WIDTH)
+        self.algorithm_source_combo.setMinimumWidth(120)
+        self.algorithm_source_combo.setMaximumWidth(_SETUP_COMBO_WIDTH)
+        self.algorithm_source_combo.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.algorithm_source_combo.addItems(list_algorithm_sources())
         self.algorithm_source_combo.currentIndexChanged.connect(
             self._on_algorithm_source_changed)
@@ -145,7 +152,13 @@ class TaskSettingsPanel(QFrame):
 
         setup_grid.addWidget(QLabel("Algorithm:"), 3, 0)
         self.algorithm_combo = NoWheelComboBox()
-        self.algorithm_combo.setFixedWidth(_SETUP_COMBO_WIDTH)
+        self.algorithm_combo.setMinimumWidth(120)
+        self.algorithm_combo.setMaximumWidth(_SETUP_COMBO_WIDTH)
+        self.algorithm_combo.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.algorithm_combo.setMinimumContentsLength(6)
+        self.algorithm_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self._refresh_algorithm_combo()
         self.algorithm_combo.currentIndexChanged.connect(
             self._rebuild_param_panel)
@@ -158,6 +171,15 @@ class TaskSettingsPanel(QFrame):
         )
         setup_grid.addWidget(self.algorithm_help_btn, 3, 2)
         self._update_algorithm_tooltip()
+
+        self._source_warning_label = QLabel("")
+        self._source_warning_label.setWordWrap(True)
+        self._source_warning_label.setStyleSheet(
+            "color: #92400e; background: #fef3c7; border: 1px solid #f59e0b;"
+            " border-radius: 6px; padding: 6px 8px; font-size: 9pt;"
+        )
+        self._source_warning_label.setVisible(False)
+        setup_grid.addWidget(self._source_warning_label, 4, 0, 1, 3)
 
         card_body.addWidget(self.problem_setup)
 
@@ -234,9 +256,7 @@ class TaskSettingsPanel(QFrame):
         seed_row.setContentsMargins(0, 0, 0, 0)
         seed_row.setSpacing(10)
         self.seed_random = QRadioButton("Random")
-        self.seed_random.setStyleSheet("QRadioButton { background: transparent; font-size: 10pt; }")
         self.seed_manual = QRadioButton("Manual")
-        self.seed_manual.setStyleSheet("QRadioButton { background: transparent; font-size: 10pt; }")
         self.seed_random.setChecked(True)
         self._seed_group = QButtonGroup(self)
         self._seed_group.addButton(self.seed_random)
@@ -297,8 +317,19 @@ class TaskSettingsPanel(QFrame):
         self.label_input = QLineEdit()   # kept for _on_add_clicked; not shown
 
         card_body.addWidget(self.run_section)
-        outer.addWidget(self.setup_card)
-        outer.addStretch(1)
+        card_body.addStretch(1)
+
+        self.setup_scroll = QScrollArea()
+        self.setup_scroll.setWidgetResizable(True)
+        self.setup_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.setup_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setup_scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            " QScrollArea > QWidget > QWidget { background: transparent; }"
+        )
+        self.setup_scroll.setWidget(self.setup_card)
+        outer.addWidget(self.setup_scroll, stretch=1)
 
         self.add_btn = QPushButton("+ Add Task")
         self.add_btn.setProperty("variant", "primary")
@@ -306,6 +337,7 @@ class TaskSettingsPanel(QFrame):
         self.add_btn.clicked.connect(self._on_add_clicked)
         outer.addWidget(self.add_btn)
 
+        self._update_source_warning()
         self._refresh_problem_combo()
         self._rebuild_param_panel()
         self._update_add_btn_enabled()
@@ -393,10 +425,19 @@ class TaskSettingsPanel(QFrame):
 
     # ───────────────────────── internals ───────────────────────────
 
-    def _refresh_problem_combo(self) -> None:
+    def _refresh_problem_combo(
+        self, *, select_source: CompositeSource | None = None
+    ) -> None:
         prior = self.current_source()
+        prior_key = (
+            (prior.source_kind, prior.path, prior.label, prior.composite.get("d"))
+            if prior is not None else None
+        )
+        target = select_source if select_source is not None else prior
         self.problem_combo.blockSignals(True)
         self.problem_combo.clear()
+        for fs in self._file_sources:
+            self.problem_combo.addItem(fs.label, userData=fs)
         for gen_comp in self._generator_composites():
             label = generator_composite_label(gen_comp)
             self.problem_combo.addItem(
@@ -406,21 +447,26 @@ class TaskSettingsPanel(QFrame):
                     composite=gen_comp,
                     source_kind="generator",
                 ))
-        for fs in self._file_sources:
-            self.problem_combo.addItem(fs.label, userData=fs)
         self._set_combo_item_tooltips(self.problem_combo)
-        if prior is not None:
+        self._sync_combo_popup_width(self.problem_combo, floor=240)
+        if target is not None:
             for i in range(self.problem_combo.count()):
                 src: CompositeSource = self.problem_combo.itemData(i)
-                if src.label == prior.label:
+                if (src.source_kind, src.path, src.label) == (target.source_kind, target.path, target.label):
                     self.problem_combo.setCurrentIndex(i)
                     break
         self.problem_combo.blockSignals(False)
         self._update_add_btn_enabled()
         self._update_problem_tooltip()
-        self._sync_default_fe_budget()
-        self._rebuild_param_panel()
-        self.composite_changed.emit()
+        after = self.current_source()
+        after_key = (
+            (after.source_kind, after.path, after.label, after.composite.get("d"))
+            if after is not None else None
+        )
+        if after_key != prior_key or not self._param_widgets:
+            self._sync_default_fe_budget()
+            self._rebuild_param_panel()
+            self.composite_changed.emit()
 
     def _generator_composites(self) -> list[dict[str, Any]]:
         """Generated composites in creation order."""
@@ -461,13 +507,43 @@ class TaskSettingsPanel(QFrame):
         if current in names:
             self.algorithm_combo.setCurrentText(current)
         self._set_algorithm_combo_full_name_tooltips()
+        self._sync_combo_popup_width(self.algorithm_combo, floor=200)
         self.algorithm_combo.blockSignals(False)
         self._update_algorithm_tooltip()
         if hasattr(self, "param_layout"):
             self._rebuild_param_panel()
 
+    def _missing_source_package(self, source: str | None = None) -> str | None:
+        src = source if source is not None else (self._current_source() or "PORTAL")
+        if src in ("NIAPY", "PYMOO") and get_source_version(src) is None:
+            return src.lower()
+        return None
+
+    def _update_source_warning(self) -> None:
+        if not hasattr(self, "_source_warning_label"):
+            return
+        pkg = self._missing_source_package()
+        if pkg:
+            self._source_warning_label.setText(
+                f"Optional package '{pkg}' is not installed in this Python "
+                f"environment. Install it (pip install {pkg}) or choose another Source."
+            )
+            self._source_warning_label.setVisible(True)
+        else:
+            self._source_warning_label.setVisible(False)
+
     def _on_algorithm_source_changed(self, _index: int) -> None:
+        self._update_source_warning()
         self._refresh_algorithm_combo()
+
+    @staticmethod
+    def _sync_combo_popup_width(combo: QComboBox, floor: int = 200) -> None:
+        fm = combo.fontMetrics()
+        max_w = max(
+            (fm.horizontalAdvance(combo.itemText(i)) for i in range(combo.count())),
+            default=0,
+        )
+        combo.view().setMinimumWidth(max(floor, max_w + 42))
 
     def _set_algorithm_combo_full_name_tooltips(self) -> None:
         for index in range(self.algorithm_combo.count()):
@@ -508,6 +584,7 @@ class TaskSettingsPanel(QFrame):
         if not paths:
             return
         errors: list[str] = []
+        newly_loaded: list[CompositeSource] = []
         for p in paths:
             try:
                 with open(p, "r", encoding="utf-8") as fh:
@@ -516,7 +593,7 @@ class TaskSettingsPanel(QFrame):
                 comp = load_instance_payload(payload)
                 from portal_studio.validation import validate_instance_for_gui
                 validate_instance_for_gui(comp)
-                self._file_sources.append(CompositeSource(
+                newly_loaded.append(CompositeSource(
                     label=f"{os.path.basename(p)} (d={comp.get('d', '?')})",
                     composite=comp,
                     source_kind="file",
@@ -524,7 +601,11 @@ class TaskSettingsPanel(QFrame):
                 ))
             except Exception as exc:                              # noqa: BLE001
                 errors.append(f"{p}: {exc}")
-        self._refresh_problem_combo()
+        if newly_loaded:
+            self._file_sources = newly_loaded + self._file_sources
+            self._refresh_problem_combo(select_source=newly_loaded[0])
+        else:
+            self._refresh_problem_combo()
         if errors:
             QMessageBox.critical(
                 self, "Load PORTAL instances",
@@ -614,21 +695,21 @@ class TaskSettingsPanel(QFrame):
                 w.hide()
                 w.deleteLater()
         self._param_widgets = {}
+        self._param_specs = {}
         algo = self.algorithm_combo.currentText()
         if not algo:
             return
         specs = get_solver_params(algo)
-        d = self._current_dimension()
         visible: list[ParamSpec] = []
         for spec in specs.values():
-            # Match Education: auto-only parameters stay with the solver.
-            # pop_size is the useful exception, prefilled from dimension but
-            # still editable for experiments.
-            if spec.default is None and spec.name != "pop_size":
+            # Keep auto-only internal parameters (default=None) with the solver,
+            # while still exposing pop_size, explicitly described parameters,
+            # and any required constructor parameter. Leaving an "auto" field
+            # blank omits it from algorithm_params so the solver's own __init__
+            # default runs (matching the CLI runner).
+            if (spec.default is None and spec.name != "pop_size"
+                    and not spec.has_ui_metadata and not spec.required):
                 continue
-            if spec.name == "pop_size" and spec.default is None and d is not None:
-                spec.default = self._auto_pop_size(algo, d)
-                spec.kind = "int"
             visible.append(spec)
         if not visible:
             self.param_layout.addWidget(
@@ -647,6 +728,7 @@ class TaskSettingsPanel(QFrame):
                 widget.setFixedWidth(_FORM_INPUT_WIDTH)
             self.param_layout.addWidget(widget, row, 1)
             self._param_widgets[spec.name] = (spec.kind, widget)
+            self._param_specs[spec.name] = spec
 
     def _current_dimension(self) -> int | None:
         source = self.current_source()
@@ -682,7 +764,7 @@ class TaskSettingsPanel(QFrame):
     def _make_param_widget(self, spec: ParamSpec) -> QWidget:
         if spec.default is None:
             w = QLineEdit()
-            w.setPlaceholderText("auto")
+            w.setPlaceholderText("required" if spec.required else "auto")
             return w
         if spec.kind == "bool":
             w = QCheckBox()
@@ -694,15 +776,19 @@ class TaskSettingsPanel(QFrame):
             if spec.default is not None:
                 w.setCurrentText(str(spec.default))
             return w
+        if spec.kind == "str":
+            w = QLineEdit()
+            w.setText(str(spec.default))
+            return w
         if spec.kind == "int":
             w = NoWheelSpinBox()
             w.setButtonSymbols(_NO_BUTTONS)
-            w.setRange(
-                int(spec.min) if spec.min is not None else 0,
-                int(spec.max) if spec.max is not None else 1_000_000,
-            )
+            default_int = int(spec.default)
+            min_val = int(spec.min) if spec.min is not None else min(0, default_int - 1000)
+            max_val = int(spec.max) if spec.max is not None else max(1_000_000, default_int + 1000)
+            w.setRange(min_val, max_val)
             w.setSingleStep(int(spec.step) if spec.step else 1)
-            w.setValue(int(spec.default))
+            w.setValue(default_int)
             return w
         if spec.min is not None and spec.max is not None:
             w = NoWheelDoubleSpinBox()
@@ -721,14 +807,31 @@ class TaskSettingsPanel(QFrame):
     def _collect_params(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for name, (kind, widget) in self._param_widgets.items():
+            spec = self._param_specs.get(name)
             if isinstance(widget, QLineEdit):
                 text = widget.text().strip()
                 if not text:
+                    if spec is not None and spec.required:
+                        raise ValueError(f"Parameter '{name}' is required.")
+                    continue
+                if kind == "str":
+                    out[name] = text
                     continue
                 try:
-                    out[name] = int(float(text)) if kind == "int" else float(text)
-                except ValueError:
-                    continue
+                    raw = float(text)
+                    if not math.isfinite(raw):
+                        raise ValueError("non-finite value")
+                    if kind == "int":
+                        if not raw.is_integer():
+                            raise ValueError("not an integer")
+                        out[name] = int(raw)
+                    else:
+                        out[name] = raw
+                except (ValueError, OverflowError) as exc:
+                    raise ValueError(
+                        f"Invalid value for parameter '{name}': {text!r}. "
+                        f"Please enter a finite {'integer' if kind == 'int' else 'number'}."
+                    ) from exc
             elif isinstance(widget, QCheckBox):
                 out[name] = bool(widget.isChecked())
             elif isinstance(widget, NoWheelComboBox):
@@ -749,6 +852,23 @@ class TaskSettingsPanel(QFrame):
                 self, "Add Task",
                 "Pick a PORTAL instance (Generator or loaded JSON) first.")
             return
+        algo_source = self._current_source() or "PORTAL"
+        missing_pkg = self._missing_source_package(algo_source)
+        if missing_pkg:
+            QMessageBox.warning(
+                self,
+                "Missing Optional Package",
+                f"Cannot queue a {algo_source} task because the optional package "
+                f"'{missing_pkg}' is not installed in this Python environment.\n\n"
+                f"Install it with `pip install {missing_pkg}` or choose an "
+                f"available algorithm source (such as PORTAL).",
+            )
+            return
+        try:
+            algo_params = self._collect_params()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid Parameter", str(exc))
+            return
         algo = self.algorithm_combo.currentText()
         label = self.label_input.text().strip() or _default_label(
             algo, source.label)
@@ -762,7 +882,7 @@ class TaskSettingsPanel(QFrame):
         task = Task(
             label=unique_label,
             algorithm=algo,
-            algorithm_params=self._collect_params(),
+            algorithm_params=algo_params,
             runs=int(self.runs_spin.value()),
             fe_budget=int(self.fe_spin.value()),
             seed_strategy="random" if self.seed_random.isChecked() else "fixed",

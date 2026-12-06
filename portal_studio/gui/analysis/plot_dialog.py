@@ -9,13 +9,12 @@ from pathlib import Path
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QHBoxLayout, QPushButton, QVBoxLayout, QWidget,
+    QDialog, QFileDialog, QHBoxLayout, QMessageBox, QPushButton, QVBoxLayout, QWidget,
 )
 
-from portal_studio.experiment_runner.analysis.plotting import (
-    EXPORT_FORMATS, export_figure,
-)
+from portal_studio.experiment_runner.analysis.plotting import EXPORT_FORMATS
 
 
 class PlotDialog(QDialog):
@@ -24,6 +23,7 @@ class PlotDialog(QDialog):
     def __init__(self, fig: Figure, title: str,
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setWindowTitle(title)
         self.resize(900, 600)
         self._fig = fig
@@ -51,14 +51,17 @@ class PlotDialog(QDialog):
             "PNG (*.png);;PDF (*.pdf);;SVG (*.svg)")
         if not out_path:
             return
-        ext = Path(out_path).suffix.lstrip(".").lower()
+        target = Path(out_path)
+        ext = target.suffix.lstrip(".").lower()
         if ext not in EXPORT_FORMATS:
             ext = (
                 "pdf" if "PDF" in fmt_choice
                 else "svg" if "SVG" in fmt_choice
                 else "png"
             )
-        export_figure(
-            self._fig, Path(out_path).parent,
-            basename=Path(out_path).stem, formats=[ext],
-        )
+            target = target.with_name(f"{target.name}.{ext}")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            self._fig.savefig(target, format=ext, dpi=150, bbox_inches="tight")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "Export figure", f"Could not export figure:\n{exc}")

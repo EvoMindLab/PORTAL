@@ -75,6 +75,9 @@ class _BatchWorker(QObject):
     def cancel(self) -> None:
         self._scheduler.cancel()
 
+    def cancel_runset(self, runset_uid: str) -> None:
+        self._scheduler.cancel_runset(runset_uid)
+
 
 class BatchService(QObject):
     """Singleton-per-tab service that submits and tracks batches."""
@@ -129,6 +132,14 @@ class BatchService(QObject):
             return
         _thread, worker, _sub = slot
         worker.cancel()
+
+    def cancel_runset(self, batch_id: str, runset_uid: str) -> bool:
+        slot = self._active.get(batch_id)
+        if slot is None:
+            return False
+        _thread, worker, _sub = slot
+        worker.cancel_runset(runset_uid)
+        return True
 
     def shutdown(self) -> None:
         """Cancel and wait for every in-flight batch (on app close)."""

@@ -39,7 +39,7 @@ class ExperimentationTab(QWidget):
 
         self.task_settings_panel = TaskSettingsPanel(
             inventory=generator_inventory, registry=self.registry)
-        self.task_settings_panel.setMinimumWidth(360)
+        self.task_settings_panel.setMinimumWidth(262)
         self.pending_panel = PendingTasksPanel(
             registry=self.registry, batch_service=self.batch_service)
         self.completed_panel = CompletedTasksPanel(
@@ -51,17 +51,18 @@ class ExperimentationTab(QWidget):
         self.middle_stack.setStretchFactor(0, 1)
         self.middle_stack.setStretchFactor(1, 1)
         self.middle_stack.setSizes([500, 500])
-        self.middle_stack.setMinimumWidth(360)
+        self.middle_stack.setMinimumWidth(346)
         self.sa_panel = SaPanel(registry=self.registry)
-        self.sa_panel.setMinimumWidth(360)
+        self.sa_panel.setMinimumWidth(316)
 
         self.splitter.addWidget(self.task_settings_panel)
         self.splitter.addWidget(self.middle_stack)
         self.splitter.addWidget(self.sa_panel)
+        self.splitter.setChildrenCollapsible(False)
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 2)
         self.splitter.setStretchFactor(2, 1)
-        self.splitter.setSizes([400, 800, 400])
+        self.splitter.setSizes([340, 560, 340])
 
         outer.addWidget(self.splitter)
 
@@ -98,6 +99,7 @@ class ExperimentationTab(QWidget):
             for comp in composites:
                 if generator_composite_label(comp) == label:
                     return comp
+            return None
         return latest if isinstance(latest, dict) else (composites[-1] if composites else None)
 
     @property

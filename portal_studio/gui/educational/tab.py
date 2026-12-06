@@ -5,13 +5,14 @@ Run button and an FE-synced playback bar.
 """
 from __future__ import annotations
 
+import math
 import os
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 
 from PySide6 import QtCore
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QScrollArea, QSlider, QSplitter, QVBoxLayout, QWidget,
+    QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+    QPushButton, QScrollArea, QSlider, QSplitter, QVBoxLayout, QWidget,
 )
 
 from portal_studio.gui.educational.solver_setup import (
@@ -63,13 +64,16 @@ def _run_education_requests_in_processes(
         return []
     total = len(requests)
     results: list[dict] = []
-    with ProcessPoolExecutor(max_workers=max(1, int(max_workers))) as pool:
+    pool = ProcessPoolExecutor(max_workers=max(1, int(max_workers)))
+    canceled = False
+    try:
         pending = {
             pool.submit(_run_education_solver_job, request): request
             for request in requests
         }
         while pending:
             if is_canceled is not None and is_canceled():
+                canceled = True
                 pool.shutdown(wait=False, cancel_futures=True)
                 return []
             done, _not_done = wait(
@@ -91,6 +95,9 @@ def _run_education_requests_in_processes(
                 results.append(result)
                 if progress is not None:
                     progress(len(results), total, result.get("setup_label", ""))
+    finally:
+        if not canceled:
+            pool.shutdown(wait=True)
     return sorted(results, key=lambda item: int(item.get("request_index", 0)))
 
 
@@ -153,15 +160,17 @@ class EducationTab(QWidget):
 
         # The main window places this next to the tour/help toolbar action.
         from portal_studio.gui.common.icons import make_back_arrow_icon
-        self.back_btn = QPushButton(self)
+        self.back_btn = QPushButton("Back to 2-D Authoring", self)
         self.back_btn.setIcon(make_back_arrow_icon())
-        self.back_btn.setFixedSize(32, 28)
+        self.back_btn.setMinimumHeight(28)
         self.back_btn.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         self.back_btn.setStyleSheet(
             "QPushButton {"
             f"  background: {LIGHT['back_btn_bg']};"
             f"  border: 1px solid {LIGHT['back_btn_border']};"
             "  border-radius: 6px;"
+            "  padding: 4px 10px;"
+            "  font-weight: 600;"
             "}"
             f"QPushButton:hover {{ background: {LIGHT['back_btn_bg_hover']}; }}"
             f"QPushButton:pressed {{ background: {LIGHT['back_btn_bg_pressed']}; }}"
@@ -216,6 +225,8 @@ class EducationTab(QWidget):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body = QWidget()
+        self._left_scroll = scroll
+        self._left_scroll_body = body
         bv = QVBoxLayout(body)
         bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(6)
@@ -239,7 +250,7 @@ class EducationTab(QWidget):
         controls = QGridLayout()
         controls.setColumnStretch(3, 1)
 
-        controls.addWidget(QLabel("Acceptance rate:"), 0, 0)
+        controls.addWidget(QLabel("Acceptance threshold:"), 0, 0)
         self.acceptance_edit = QLineEdit(self._format_acceptance(_DEFAULT_ACCEPTANCE))
         self.acceptance_edit.setMaximumWidth(96)
         self.acceptance_edit.setToolTip(
@@ -248,7 +259,7 @@ class EducationTab(QWidget):
             "Default 1e-8.")
         controls.addWidget(self.acceptance_edit, 0, 1)
         self.acceptance_help_btn = make_help_button(
-            "Explain the acceptance rate", self._show_acceptance_help)
+            "Explain the acceptance threshold", self._show_acceptance_help)
         controls.addWidget(self.acceptance_help_btn, 0, 2)
 
         controls.addWidget(QLabel("Budget (FE):"), 1, 0)
@@ -274,20 +285,37 @@ class EducationTab(QWidget):
     def _format_acceptance(value: float) -> str:
         return f"{value:g}"
 
+    def _parse_acceptance_value(self) -> tuple[float, str | None]:
+        raw = self.acceptance_edit.text().strip()
+        if not raw:
+            return _DEFAULT_ACCEPTANCE, None
+        try:
+            v = float(raw)
+        except (ValueError, TypeError):
+            return _DEFAULT_ACCEPTANCE, (
+                f"Invalid acceptance threshold: {raw!r}.\n\n"
+                "Enter a positive finite number (for example 1e-8 or 0.01), "
+                "or leave the field blank to use the default (1e-8)."
+            )
+        if not math.isfinite(v) or v <= 0:
+            return _DEFAULT_ACCEPTANCE, (
+                f"Invalid acceptance threshold: {raw!r}.\n\n"
+                "Acceptance threshold must be strictly greater than zero and finite "
+                "(for example 1e-8 or 0.01)."
+            )
+        return v, None
+
     def _acceptance_value(self) -> float:
         """The shared acceptance threshold, or the default if the field is blank
-        or not a positive number."""
-        try:
-            v = float(self.acceptance_edit.text())
-        except (ValueError, TypeError):
-            v = 0.0
-        return v if v > 0 else _DEFAULT_ACCEPTANCE
+        or not a finite positive number."""
+        val, _err = self._parse_acceptance_value()
+        return val
 
     def _show_acceptance_help(self) -> None:
         show_help_dialog(
-            self, "Acceptance rate help",
-            help_body("Acceptance rate", [
-                "The <b>Acceptance rate</b> field is an absolute-error threshold, "
+            self, "Acceptance threshold help",
+            help_body("Acceptance threshold", [
+                "The <b>Acceptance threshold</b> field is an absolute-error threshold, "
                 "not a proportion of successful runs. "
                 "Once a run's best error drops below this value, the problem "
                 "counts as solved, and the chart draws a green acceptance line "
@@ -318,9 +346,13 @@ class EducationTab(QWidget):
         panel = QWidget()
         v = QVBoxLayout(panel)
         plots = QSplitter(QtCore.Qt.Orientation.Vertical)
+        plots.setChildrenCollapsible(False)
         plots.addWidget(self.sides[0].plot_strip)
         plots.addWidget(self.sides[1].plot_strip)
+        plots.setStretchFactor(0, 1)
+        plots.setStretchFactor(1, 1)
         plots.setSizes([500, 500])
+        self._plots_splitter = plots
         v.addWidget(plots, stretch=1)
 
         bar = QHBoxLayout()
@@ -348,8 +380,12 @@ class EducationTab(QWidget):
         return [self.sides[0]]
 
     def _on_comparison_toggled(self, on: bool) -> None:
+        self._timer.stop()
+        self.play_btn.setText("Play")
         # The "Setup A"/"Setup B" card titles only matter when comparing. Side
         # B's title hides with its whole card; Side A's must be toggled directly.
+        for side in self.sides:
+            side.set_comparison_mode(on)
         self.sides[0].setup_title.setVisible(on)
         self.sides[1].controls.setVisible(on)
         self.sides[1].plot_strip.setVisible(on)
@@ -359,9 +395,37 @@ class EducationTab(QWidget):
             for side in self.sides:
                 side.refresh_sources()
                 side.reset_to_defaults()
+            self._equalize_comparison_plots()
+            QtCore.QTimer.singleShot(0, self._equalize_comparison_plots)
         else:
             self.sides[1].clear_run()
+            self.sides[0].render_contour()
+            self.sides[0].render_error_chart()
+        self._refresh_left_scroll_geometry()
+        QtCore.QTimer.singleShot(0, self._refresh_left_scroll_geometry)
         self._sync_default_budget()
+
+    def _equalize_comparison_plots(self) -> None:
+        splitter = getattr(self, "_plots_splitter", None)
+        if splitter is None or not self.comparison_check.isChecked():
+            return
+        total = max(200, splitter.height())
+        half = total // 2
+        splitter.setSizes([half, total - half])
+
+    def _refresh_left_scroll_geometry(self) -> None:
+        for side in self.sides:
+            side.param_layout.activate()
+            side.param_card.adjustSize()
+            side.param_card.updateGeometry()
+            side.controls.adjustSize()
+            side.controls.updateGeometry()
+        body = getattr(self, "_left_scroll_body", None)
+        if body is not None:
+            if body.layout() is not None:
+                body.layout().activate()
+            body.adjustSize()
+            body.updateGeometry()
 
     def refresh_sources(self) -> None:
         """Forward to the active sides (called by main_window on tab-switch)."""
@@ -429,6 +493,7 @@ class EducationTab(QWidget):
         self._run_cancel_btn.clicked.connect(self._on_cancel_run)
         btn_row.addWidget(self._run_cancel_btn)
         lay.addLayout(btn_row)
+        dlg.rejected.connect(self._on_cancel_run)
         return dlg
 
     def _on_cancel_run(self) -> None:
@@ -458,27 +523,45 @@ class EducationTab(QWidget):
         if not runnable:
             return   # nothing selected to run
         # One shared FE budget and acceptance threshold govern every setup.
+        accept, accept_err = self._parse_acceptance_value()
+        if accept_err is not None:
+            QMessageBox.warning(self, "Invalid Acceptance Threshold", accept_err)
+            return
+        for side in runnable:
+            missing_pkg = side.missing_source_package()
+            if missing_pkg:
+                src = side._current_source() or missing_pkg.upper()
+                QMessageBox.warning(
+                    self,
+                    "Missing Optional Package",
+                    f"Cannot run {side._title} ({src}) because the optional package "
+                    f"'{missing_pkg}' is not installed in this Python environment.\n\n"
+                    f"Install it with `pip install {missing_pkg}` or select an "
+                    f"available Source (such as PORTAL).",
+                )
+                return
         budget = int(self.budget_spin.value())
-        accept = self._acceptance_value()
         for s in runnable:
             s.budget_spin.setValue(budget)
             s.set_acceptance_threshold(accept)
-        # Display the progress dialog before starting the background worker.
+        # Build and validate requests before displaying the modal progress dialog.
         self._run_canceled = False
-        total_fe = budget * len(runnable)
+        requests = []
+        try:
+            for idx, side in enumerate(runnable):
+                setup_label = f"Setup {chr(ord('A') + idx)}"
+                request = side.build_run_request(idx, setup_label, budget)
+                if request is not None:
+                    requests.append(request)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "Run failed", str(exc))
+            return
+        if not requests:
+            return
+        total_fe = budget * len(requests)
         dlg = self._running_dialog(total_fe)
         dlg.show()
         QApplication.processEvents()
-        requests = []
-        for idx, side in enumerate(runnable):
-            setup_label = f"Setup {chr(ord('A') + idx)}"
-            request = side.build_run_request(idx, setup_label, budget)
-            if request is not None:
-                requests.append(request)
-        if not requests:
-            dlg.close()
-            dlg.deleteLater()
-            return
         self._start_background_run(requests, runnable, budget, total_fe, dlg)
 
     def _start_background_run(self, requests: list[dict], runnable: list,
@@ -579,7 +662,10 @@ class EducationTab(QWidget):
         dlg = self._run_dialog_ref
         self._run_dialog_ref = None
         if dlg is not None:
-            dlg.close()
+            # Programmatic close on completion/failure must not emit rejected
+            # (which would invoke _on_cancel_run and discard finished results).
+            dlg.blockSignals(True)
+            dlg.accept()
             dlg.deleteLater()
 
     @QtCore.Slot()
@@ -610,15 +696,18 @@ class EducationTab(QWidget):
             s.draw_at_fe(fe)
 
     def _on_side_run_cleared(self) -> None:
-        # A side dropped its run (e.g. its instance changed). Stop shared
-        # playback and reset the slider so it never runs against a stale tape.
+        # A side dropped its run (e.g. its instance changed or Comparison mode
+        # turned off). Stop shared playback and re-sync the slider to whatever
+        # active side(s) still hold a valid run.
         self._timer.stop()
         self.play_btn.setText("Play")
-        self.current_fe = 0
+        max_fe = max((s.max_fe() for s in self.active_sides()), default=0)
+        self.current_fe = min(self.current_fe, max_fe) if max_fe > 0 else 0
         self.frame_slider.blockSignals(True)
-        self.frame_slider.setRange(0, 0)
-        self.frame_slider.setValue(0)
+        self.frame_slider.setRange(0, max_fe)
+        self.frame_slider.setValue(self.current_fe)
         self.frame_slider.blockSignals(False)
+        self._draw_all_at_fe(self.current_fe)
         self._refresh_fe_label()
 
     def _refresh_fe_label(self) -> None:

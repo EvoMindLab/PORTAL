@@ -23,7 +23,7 @@ from PySide6.QtCore import QObject, Signal
 
 def _short_id() -> str:
     """Short hexadecimal task identifier."""
-    return secrets.token_hex(2)
+    return secrets.token_hex(4)
 
 
 @dataclass
@@ -116,6 +116,8 @@ class TaskRegistry(QObject):
     # ───────────────────────── writes ──────────────────────────────
 
     def add(self, task: Task) -> None:
+        while task.task_id in self._by_id and self._by_id[task.task_id] is not task:
+            task.task_id = _short_id()
         self._by_id[task.task_id] = task
         if task.status in ("completed", "failed", "canceled"):
             self.completed_changed.emit()

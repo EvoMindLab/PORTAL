@@ -76,6 +76,11 @@ CREATE INDEX IF NOT EXISTS performance_checkpoints_by_runset ON performance_chec
 """
 
 _TREND_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS trends (
     runset_uid TEXT NOT NULL,
     metric     TEXT NOT NULL,
@@ -294,21 +299,32 @@ class ResultStore:
 
     @staticmethod
     def _rebuild_trace(cx: sqlite3.Connection, runset_uid: str, *, budget=None) -> None:
-        """Align every run, then compute Welford moments in arrival order.
+        """Align every run, then compute mean and standard error in arrival order.
 
-        ``stderr`` stores the sum of squared deviations;
-        readers convert it to standard error. All writes use the caller's
-        transaction, including deletion of checkpoints absent after replacement.
+        ``trends.stderr`` stores standard error (``standard_error(m2, count)``),
+        tagged via ``trend_db.meta('stderr_semantics', 'standard_error')`` so
+        readers distinguish current databases from legacy M2 databases. All
+        writes use the caller's transaction, including deletion of checkpoints
+        absent after replacement.
         """
         result = read_aligned_moments(cx, runset_uid, budget=budget)
         if result is None:
             return  # Preserve legacy aggregates when individual traces are absent.
         fe, mean, m2, count = result
+        se = standard_error(m2, count)
+        cx.execute(
+            "CREATE TABLE IF NOT EXISTS trend_db.meta ("
+            "key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
         cx.execute('DELETE FROM trend_db.trends WHERE runset_uid=? AND metric=?',
                    (runset_uid, 'best_so_far'))
         cx.executemany('INSERT INTO trend_db.trends VALUES (?,?,?,?,?,?)',
                        [(runset_uid, 'best_so_far', int(x), float(y), float(s), count)
-                        for x, y, s in zip(fe, mean, m2)])
+                        for x, y, s in zip(fe, mean, se)])
+        cx.execute(
+            "INSERT OR REPLACE INTO trend_db.meta(key, value) VALUES(?, ?)",
+            ("stderr_semantics", json.dumps("standard_error")),
+        )
 
     # ───────────────────────── reads (GUI side) ─────────────────────
 
@@ -354,7 +370,13 @@ class ResultStore:
                 fe, mean, m2, count = result
                 return dict(fe=fe, mean=mean, stderr=standard_error(m2, count),
                             count=np.full(len(fe), count, dtype=int))
-        with self._open(self._trend_path) as cx:
+        stderr_is_se = False
+        with closing(self._open(self._trend_path)) as cx:
+            tables = {r[0] for r in cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "meta" in tables:
+                row = cx.execute("SELECT value FROM meta WHERE key='stderr_semantics'").fetchone()
+                if row and json.loads(row[0]) == "standard_error":
+                    stderr_is_se = True
             cur = cx.execute(
                 """SELECT fe, mean, stderr, count FROM trends
                    WHERE runset_uid = ? AND metric = ?
@@ -366,12 +388,15 @@ class ResultStore:
                 s.append(r[2]); count.append(r[3])
         s_arr = np.asarray(s, dtype=float)
         n_arr = np.asarray(count, dtype=float)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            stderr = np.where(
-                n_arr > 1,
-                np.sqrt(s_arr / (n_arr * (n_arr - 1))),
-                0.0,
-            )
+        if stderr_is_se:
+            stderr = s_arr
+        else:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                stderr = np.where(
+                    n_arr > 1,
+                    np.sqrt(s_arr / (n_arr * (n_arr - 1))),
+                    0.0,
+                )
         return {
             "fe": np.asarray(fe, dtype=int),
             "mean": np.asarray(mean, dtype=float),

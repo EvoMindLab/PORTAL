@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from portal_studio.gui.common.icons import make_x_icon
 from portal_studio.gui.common.angles import DegreeLineEdit, display_degrees
+from portal_studio.gui.common.theme import SPIN_UP_ARROW, SPIN_DOWN_ARROW
 
 _DEFAULT_GROUP_ANGLE = 45.0
 _AUTO_ANGLES = [45.0, 135.0, 22.5, 112.5]
@@ -31,8 +32,19 @@ QLabel#errorLabel { color: #d64545; font-size: 12px; }
 QRadioButton { color: #1f2a44; spacing: 6px; padding: 2px 0; }
 QLineEdit, QSpinBox {
     border: 1px solid #d8dde6; border-radius: 6px; padding: 3px 6px;
-    background: #ffffff; color: #1f2a44;
+    background: #ffffff; color: #1f2a44; min-height: 22px;
 }
+QSpinBox::up-button {
+    subcontrol-origin: border; subcontrol-position: top right; width: 18px;
+    border-left: 1px solid #e2e7ef; border-bottom: 1px solid #e2e7ef;
+    border-top-right-radius: 5px; background: #f4f6fa;
+}
+QSpinBox::down-button {
+    subcontrol-origin: border; subcontrol-position: bottom right; width: 18px;
+    border-left: 1px solid #e2e7ef; border-bottom-right-radius: 5px; background: #f4f6fa;
+}
+QSpinBox::up-arrow { image: url("__SPIN_UP__"); width: 9px; height: 9px; }
+QSpinBox::down-arrow { image: url("__SPIN_DOWN__"); width: 9px; height: 9px; }
 QLineEdit:focus, QSpinBox:focus { border: 1px solid #0b66d8; }
 QPushButton {
     border: 1px solid #d8dde6; border-radius: 8px; padding: 6px 14px;
@@ -75,7 +87,7 @@ def block_diagonal_display(spec: dict, d: int):
     sizes/angles when the spec omits them (a never-configured block-diagonal)."""
     grouping = "Manual" if spec.get("grouping") == "manual" else "Auto"
     angle_mode = "randomize" if spec.get("angle_mode") == "randomize" else "fixed"
-    sizes = [int(s) for s in (spec.get("block_sizes") or [])]
+    sizes = [int(s) for s in (spec.get("block_sizes") or [])] if grouping == "Manual" else []
     if not sizes:
         sizes = _auto_sizes(d)
     angles = [float(a) for a in (spec.get("block_angles") or [])]
@@ -103,7 +115,10 @@ class BlockDiagonalDialog(QDialog):
         self._sizes: List[int] = []
         self._angles: List[float] = []
 
-        self.setStyleSheet(_STYLE)
+        self.setStyleSheet(
+            _STYLE.replace("__SPIN_UP__", SPIN_UP_ARROW.as_posix())
+                  .replace("__SPIN_DOWN__", SPIN_DOWN_ARROW.as_posix())
+        )
         self.setMinimumWidth(440)
 
         root = QVBoxLayout(self)
@@ -162,6 +177,7 @@ class BlockDiagonalDialog(QDialog):
         root.addWidget(self.add_row)
 
         self.error_label = QLabel(""); self.error_label.setObjectName("errorLabel")
+        self.error_label.setWordWrap(True)
         self.error_label.setVisible(False)
         root.addWidget(self.error_label)
 
@@ -251,7 +267,8 @@ class BlockDiagonalDialog(QDialog):
 
     def result_spec(self) -> dict:
         spec = {"mode": 7, "grouping": self._grouping, "angle_mode": self._angle_mode}
-        spec["block_sizes"] = list(self._sizes)
+        if self._grouping == "manual":
+            spec["block_sizes"] = list(self._sizes)
         if self._angle_mode == "fixed":
             spec["block_angles"] = list(self._angles)
         else:
@@ -264,14 +281,31 @@ class BlockDiagonalDialog(QDialog):
     def _on_done(self) -> None:
         if self._angle_mode == "randomize" and self._validate_angle_range() is None:
             return
+        if self._angle_mode == "fixed":
+            for idx, field in enumerate(getattr(self, "_angle_edits", [])):
+                try:
+                    self._angles[idx] = field.degrees_value()
+                except ValueError:
+                    self._show_error(
+                        f"Group {idx + 1} angle must be a finite numeric value in degrees.")
+                    return
         # Manual grouping with no groups leaves every dimension separable
         # (no rotation), which is not partial separability — reject it so the
         # mode actually couples something. Auto always has system sizes.
-        if self._grouping == "manual" and sum(self._sizes) == 0:
-            self._show_error(
-                "Add at least one group — an empty manual configuration "
-                "leaves all rotation angles zero.")
-            return
+        if self._grouping == "manual":
+            if sum(self._sizes) == 0:
+                self._show_error(
+                    "Add at least one group — an empty manual configuration "
+                    "leaves all rotation angles zero.")
+                return
+            if any(s < 2 for s in self._sizes):
+                self._show_error("Every rotation group must have size at least 2.")
+                return
+            if sum(self._sizes) > self._d:
+                self._show_error(
+                    f"Group sizes sum to {sum(self._sizes)}, which exceeds block dimension d = {self._d}.")
+                return
+        self._show_error("")
         self.accept()
 
     def _show_error(self, text: str) -> None:
@@ -305,6 +339,7 @@ class BlockDiagonalDialog(QDialog):
         self.size_spin.setMaximum(max(2, rem))
         self.size_spin.setValue(rem if rem >= 2 else 2)
         # rebuild group rows as cards
+        self._angle_edits = []
         while self.groups_layout.count():
             item = self.groups_layout.takeAt(0)
             w = item.widget()
@@ -326,6 +361,7 @@ class BlockDiagonalDialog(QDialog):
             if self._angle_mode == "fixed":
                 ang_lbl = QLabel("angle (deg)"); ang_lbl.setObjectName("muted")
                 edit = DegreeLineEdit(self._angles[gi]); edit.setFixedWidth(100)
+                self._angle_edits.append(edit)
                 edit.textChanged.connect(
                     lambda text, idx=gi, field=edit: self._on_angle_edited(idx, field))
                 row.addWidget(ang_lbl); row.addWidget(edit)

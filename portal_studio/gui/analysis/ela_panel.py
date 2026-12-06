@@ -14,6 +14,7 @@ User flow:
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6 import QtCore
@@ -22,7 +23,8 @@ from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QFileDialog, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget,
+    QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
+    QVBoxLayout, QWidget,
 )
 
 from portal_studio.experiment.ela import (
@@ -215,12 +217,18 @@ class _IntegerLineEdit(QLineEdit):
         self.setValue(value)
 
     def value(self) -> int:
-        text = self.text().strip()
-        if not text:
+        raw = self.text().strip()
+        cleaned = raw.replace(",", "").replace(" ", "")
+        if not cleaned:
             self.setValue(self._default)
             return self._default
-        value = max(self._minimum, min(self._maximum, int(text)))
-        if text != str(value):
+        try:
+            parsed = int(cleaned)
+        except ValueError:
+            self.setValue(self._default)
+            return self._default
+        value = max(self._minimum, min(self._maximum, parsed))
+        if raw != str(value):
             self.setValue(value)
         return value
 
@@ -260,11 +268,12 @@ class ELAPanel(QWidget):
         self._card = card
 
         outer = QVBoxLayout(card)
-        outer.setContentsMargins(12, 12, 12, 12)
-        outer.setSpacing(8)
+        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setSpacing(6)
 
         title = QLabel("Exploratory Landscape Analysis (ELA)")
         title.setObjectName("panelTitle")
+        title.setWordWrap(True)
         outer.addWidget(title)
 
         # Sample factor first: it sizes the sample used for every feature below.
@@ -319,7 +328,21 @@ class ELAPanel(QWidget):
             row_layout.addStretch(1)
             self.feature_group_rows[g] = row_widget
             gg.addWidget(row_widget, i, 0)
-        outer.addWidget(groups_box)
+        groups_scroll = QScrollArea()
+        groups_scroll.setWidgetResizable(True)
+        groups_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        groups_scroll.setHorizontalScrollBarPolicy(
+            QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        groups_scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            " QScrollArea > QWidget > QWidget { background: transparent; }"
+        )
+        groups_scroll.setMinimumHeight(96)
+        groups_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        groups_scroll.setWidget(groups_box)
+        self.feature_groups_scroll = groups_scroll
+        outer.addWidget(groups_scroll, stretch=2)
 
         # Instances
         inst_header = QLabel("Prepared instances")
@@ -327,6 +350,7 @@ class ELAPanel(QWidget):
         inst_header.setStyleSheet("font-weight: 600;")
         outer.addWidget(inst_header)
         self.inst_list = QListWidget()
+        self.inst_list.setMinimumHeight(56)
         self.inst_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.inst_list.currentRowChanged.connect(self._on_row_selected)
         outer.addWidget(self.inst_list, stretch=1)
@@ -336,7 +360,7 @@ class ELAPanel(QWidget):
             "then click <b>Prepare Instance for ELA</b> to add it here.</i>")
         self.inst_empty_hint.setWordWrap(True)
         self.inst_empty_hint.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.inst_empty_hint.setStyleSheet("color: #9aa0a6; padding: 18px;")
+        self.inst_empty_hint.setStyleSheet("color: #9aa0a6; padding: 8px;")
         outer.addWidget(self.inst_empty_hint, stretch=1)
 
         self.excel_note = QLabel("Results are saved automatically as an Excel (.xlsx) file.")
@@ -524,7 +548,7 @@ class ELAPanel(QWidget):
 
     # ------------------------------------------------------------- actions
     def on_run_clicked(self) -> None:
-        if self._closing:
+        if self._closing or self._thread is not None:
             return
         groups = self.selected_groups()
         if not groups:
@@ -536,11 +560,73 @@ class ELAPanel(QWidget):
             QMessageBox.information(self, "Run ELA",
                                     "Tick at least one instance to analyse.")
             return
-        QMessageBox.information(
+        sample_factor = int(self.sample_spin.value())
+        if "ela_level" in groups:
+            dims = [
+                int(e.composite.get("d", 1) or 1)
+                for e in instances
+                if isinstance(e.composite, dict)
+            ]
+            if dims:
+                def _min_level_factor(dim: int) -> int:
+                    d_pos = max(1, int(dim))
+                    # pflacco calculate_ela_level needs BOTH:
+                    # 1) >= 100 samples for 10-fold CV at quantile 0.1
+                    # 2) floor(0.9 * floor(0.1 * N)) > d for full-rank QDA covariance
+                    f = max(1, int(math.ceil(100.0 / d_pos)))
+                    while int(0.9 * int(0.1 * f * d_pos)) <= d_pos:
+                        f += 1
+                    return f
+
+                reqs = [(d_val, _min_level_factor(d_val)) for d_val in dims]
+                worst_d, recommended = max(reqs, key=lambda pair: pair[1])
+                if sample_factor < recommended:
+                    box = QMessageBox(self)
+                    box.setIcon(QMessageBox.Icon.Warning)
+                    box.setWindowTitle("Level-set Sample Size Requirement")
+                    box.setText(
+                        "Level-set ELA requires enough samples for 10-fold "
+                        "quantile-0.1 resampling and full-rank QDA covariance "
+                        "(at least 100 samples and > d training samples in the "
+                        "10% quantile class)."
+                    )
+                    box.setInformativeText(
+                        f"For selected instance dimension d = {worst_d} with "
+                        f"Sample factor = {sample_factor} "
+                        f"({sample_factor * worst_d} samples), Level-set will "
+                        f"fail unless Sample factor is at least {recommended} "
+                        f"({recommended * worst_d} samples)."
+                    )
+                    use_rec_btn = box.addButton(
+                        f"Use Factor {recommended}",
+                        QMessageBox.ButtonRole.AcceptRole,
+                    )
+                    run_anyway_btn = box.addButton(
+                        "Run Anyway",
+                        QMessageBox.ButtonRole.DestructiveRole,
+                    )
+                    cancel_btn = box.addButton(QMessageBox.StandardButton.Cancel)
+                    box.setDefaultButton(use_rec_btn)
+                    box.exec()
+                    clicked = box.clickedButton()
+                    if clicked == cancel_btn or clicked is None:
+                        return
+                    if clicked == use_rec_btn:
+                        sample_factor = recommended
+                        self.sample_spin.setValue(recommended)
+                    elif clicked != run_anyway_btn:
+                        return
+
+        reply = QMessageBox.information(
             self, "Run ELA",
             "ELA will analyse the selected instances. The results will be "
             "saved automatically as an Excel (.xlsx) file once the run "
-            "finishes. Choose where to save it next.")
+            "finishes. Choose where to save it next.",
+            QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Ok,
+        )
+        if reply != QMessageBox.StandardButton.Ok:
+            return
         # Prompt for the save destination upfront, so once the run completes
         # the .xlsx is written automatically (no separate Save click).
         path, _ = QFileDialog.getSaveFileName(
@@ -552,24 +638,26 @@ class ELAPanel(QWidget):
         items = [(e.label, e.composite) for e in instances]
 
         self._set_running(True, total=len(items) * len(groups))
-        self._thread = QThread(self)
-        self._worker = _ELAWorker(
+        thread = QThread(self)
+        worker = _ELAWorker(
             items=items, groups=groups,
-            sample_factor=int(self.sample_spin.value()),
+            sample_factor=sample_factor,
             seed=_ELA_SEED,
         )
-        self._worker.moveToThread(self._thread)
-        self._thread.started.connect(self._worker.run)
-        self._worker.progress.connect(self._on_progress)
-        self._worker.finished.connect(self._on_finished)
-        self._worker.canceled.connect(self._on_canceled)
-        self._worker.failed.connect(self._on_failed)
-        self._worker.finished.connect(self._thread.quit, QtCore.Qt.ConnectionType.DirectConnection)
-        self._worker.canceled.connect(self._thread.quit, QtCore.Qt.ConnectionType.DirectConnection)
-        self._worker.failed.connect(self._thread.quit, QtCore.Qt.ConnectionType.DirectConnection)
-        self._thread.finished.connect(self._worker.deleteLater)
-        self._thread.finished.connect(self._cleanup_thread)
-        self._thread.start()
+        self._thread = thread
+        self._worker = worker
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.progress.connect(self._on_progress)
+        worker.finished.connect(self._on_finished)
+        worker.canceled.connect(self._on_canceled)
+        worker.failed.connect(self._on_failed)
+        worker.finished.connect(thread.quit, QtCore.Qt.ConnectionType.DirectConnection)
+        worker.canceled.connect(thread.quit, QtCore.Qt.ConnectionType.DirectConnection)
+        worker.failed.connect(thread.quit, QtCore.Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(lambda t=thread, w=worker: self._cleanup_thread(t, w))
+        thread.start()
 
     def _set_running(self, running: bool, *, total: int = 0) -> None:
         self.run_btn.setEnabled(not running)
@@ -593,7 +681,7 @@ class ELAPanel(QWidget):
             "Stop requested. Waiting for the current ELA feature to finish...")
 
     def _on_progress(self, i: int, n: int, label: str) -> None:
-        if self._closing:
+        if self._closing or (self._worker is not None and self._worker._stop_requested):
             return
         self.progress_bar.setRange(0, max(1, int(n)))
         self.progress_bar.setValue(max(0, min(int(i), self.progress_bar.maximum())))
@@ -605,6 +693,28 @@ class ELAPanel(QWidget):
         self._results = df
         self.progress_bar.setValue(self.progress_bar.maximum())
         n_features = sum(c.startswith("ela_") for c in df.columns)
+        failed_entries: list[str] = []
+        level_failed = False
+        if "failed_groups" in df.columns:
+            for row_idx, val in enumerate(df["failed_groups"]):
+                if val is not None and str(val).strip() not in ("", "nan", "None"):
+                    if "label" in df.columns:
+                        inst_name = str(df["label"].iloc[row_idx])
+                    elif "instance" in df.columns:
+                        inst_name = str(df["instance"].iloc[row_idx])
+                    else:
+                        inst_name = f"row {row_idx + 1}"
+                    raw_groups = [
+                        g.strip() for g in str(val).split(",") if g.strip()
+                    ]
+                    if "ela_level" in raw_groups:
+                        level_failed = True
+                    friendly = ", ".join(
+                        f"{FEATURE_GROUP_HELP[g][0]} ({g})"
+                        if g in FEATURE_GROUP_HELP else g
+                        for g in raw_groups
+                    )
+                    failed_entries.append(f"{inst_name}: {friendly}")
         # Auto-write to the path the user picked when they clicked Run.
         written = None
         save_path = self._pending_save_path
@@ -614,20 +724,37 @@ class ELAPanel(QWidget):
             except Exception as exc:   # noqa: BLE001
                 QMessageBox.critical(self, "Save ELA results", str(exc))
         self._pending_save_path = None
-        if written is not None:
+        if failed_entries:
+            summary_warn = "\n".join(failed_entries[:5])
+            if len(failed_entries) > 5:
+                summary_warn += f"\n… and {len(failed_entries) - 5} more."
+            guidance = ""
+            if level_failed:
+                guidance = (
+                    "\n\nGuidance: Level-set requires at least 100 samples per "
+                    "instance AND enough training samples per fold for full-rank "
+                    "QDA covariance (for example Sample factor ≥ 50 at d = 2, "
+                    "≥ 13 at d = 10, ≥ 12 at d = 30). Increase Sample factor and re-run."
+                )
+            suffix = f"\n\nPartial results saved to:\n{written}" if written is not None else ""
+            self.progress_label.setText(
+                f"Done with warnings: {len(df)} instance(s), {n_features} features "
+                f"({len(failed_entries)} instance(s) had failed groups).")
+            QMessageBox.warning(
+                self, "ELA completed with failed groups",
+                f"Some ELA feature groups failed:\n{summary_warn}{guidance}{suffix}")
+        elif written is not None:
             self.progress_label.setText(
                 f"Done: {len(df)} instance(s), {n_features} features. Saved.")
             QMessageBox.information(self, "ELA done", f"Results saved to:\n{written}")
         else:
             self.progress_label.setText(
                 f"Done: {len(df)} instance(s), {n_features} features.")
-        self._set_running(False)
 
     def _on_failed(self, msg: str) -> None:
         if self._closing:
             return
         self._pending_save_path = None
-        self._set_running(False)
         self.progress_label.setText(f"Failed: {msg}")
         QMessageBox.critical(self, "ELA run failed", msg)
 
@@ -635,16 +762,21 @@ class ELAPanel(QWidget):
         if self._closing:
             return
         self._pending_save_path = None
-        self._set_running(False)
         self.stop_btn.setText("Stop ELA")
         self.progress_label.setText("Canceled. No ELA file was saved.")
 
-    def _cleanup_thread(self) -> None:
-        if self._thread is not None:
-            self._thread.wait()
-            self._thread.deleteLater()
+    def _cleanup_thread(self, thread: Optional[QThread] = None,
+                        worker: Optional[_ELAWorker] = None) -> None:
+        target = thread if thread is not None else self._thread
+        if target is not None:
+            target.wait()
+            target.deleteLater()
+        if target is None or target is self._thread:
             self._thread = None
-        self._worker = None
+            if worker is None or worker is self._worker:
+                self._worker = None
+            if not self._closing:
+                self._set_running(False)
 
     def shutdown(self) -> None:
         """Cooperatively cancel and wait before the panel is destroyed."""
@@ -653,6 +785,7 @@ class ELAPanel(QWidget):
         if self._worker is not None:
             self._worker.cancel()
         if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait()
-            self._cleanup_thread()
+            thread, worker = self._thread, self._worker
+            thread.quit()
+            thread.wait()
+            self._cleanup_thread(thread, worker)

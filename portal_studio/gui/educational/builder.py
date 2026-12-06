@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import re
 
 import numpy as np
@@ -67,9 +68,9 @@ from portal_studio.session import BlockSpec, ComponentSpec, CompositeRef, Sessio
 from portal_studio.validation import validate_instance_for_gui
 
 _NO_BUTTONS = QAbstractSpinBox.ButtonSymbols.NoButtons
-_SIDE_PANEL_MIN_WIDTH = 320
-_PARAM_PANEL_MIN_WIDTH = 340
-_EDUCATIONAL_SPLITTER_SIZES = [560, 680, 1000]
+_SIDE_PANEL_MIN_WIDTH = 235
+_PARAM_PANEL_MIN_WIDTH = 275
+_EDUCATIONAL_SPLITTER_SIZES = [460, 560, 1020]
 _EDU_LABEL_W = 64
 _EDU_SPIN_W = 76        # hidden per-axis transform grid only (see _fit_transform_param_widgets)
 
@@ -471,6 +472,13 @@ class BuilderTab(QWidget):
         )
         center_row = self._make_edu_vector_row(
             "c", self.editor.center_x, self.editor.center_y, help_key="c")
+        self.centre_domain_notice = QLabel("")
+        self.centre_domain_notice.setWordWrap(True)
+        self.centre_domain_notice.setStyleSheet(
+            "color: #92400e; background: #fef3c7; border: 1px solid #f59e0b;"
+            " border-radius: 5px; padding: 4px 7px; font-size: 9pt;"
+        )
+        self.centre_domain_notice.setVisible(False)
         beta_row = self._educational_param_row(
             ("β", self.editor.beta_spin),
             help_keys=("beta",),
@@ -499,7 +507,7 @@ class BuilderTab(QWidget):
         # own band below. The white panel shows between bands as a gap, so each
         # group reads as one card instead of every variable in its own window.
         layout.addWidget(self._edu_param_band(title, base_row))
-        layout.addWidget(self._edu_param_band(center_row, beta_row))
+        layout.addWidget(self._edu_param_band(center_row, self.centre_domain_notice, beta_row))
         layout.addWidget(self._edu_param_band(
             p_plus_row, p_minus_row, p_single_row,
             kappa_plus_row, kappa_minus_row, rotation_row))
@@ -591,22 +599,85 @@ class BuilderTab(QWidget):
         self._fit_editor()
 
     @staticmethod
+    def _parse_xy_strict(text: str) -> tuple[float, float] | None:
+        """Strictly parse a '(x, y)' or single-number string. Returns None on
+        malformed or non-finite input instead of silently falling back."""
+        raw = str(text).strip()
+        if raw.startswith("(") and raw.endswith(")"):
+            raw = raw[1:-1].strip()
+        elif "(" in raw or ")" in raw:
+            return None
+        if not raw:
+            return None
+        parts = [p.strip() for p in raw.replace(";", ",").split(",")]
+        if len(parts) == 1:
+            if not parts[0]:
+                return None
+            try:
+                v = float(parts[0])
+            except ValueError:
+                return None
+            return (v, v) if math.isfinite(v) else None
+        if len(parts) == 2:
+            if not parts[0] or not parts[1]:
+                return None
+            try:
+                x = float(parts[0])
+                y = float(parts[1])
+            except ValueError:
+                return None
+            return (x, y) if (math.isfinite(x) and math.isfinite(y)) else None
+        return None
+
+    @staticmethod
     def _parse_xy(text: str, fallback_x: float, fallback_y: float) -> tuple[float, float]:
         """Parse a '(x, y)' string (parens optional). A single number fills both
         axes. Falls back to the given values if the text can't be parsed."""
-        text = str(text).replace("(", "").replace(")", "").replace(";", ",")
-        parts = [p.strip() for p in text.split(",")]
-        nums = [p for p in parts if p != ""]
-        try:
-            if len(nums) == 1:
-                v = float(nums[0])
-                return v, v
-            return float(parts[0]), float(parts[1])
-        except (ValueError, IndexError):
-            return fallback_x, fallback_y
+        parsed = BuilderTab._parse_xy_strict(text)
+        return parsed if parsed is not None else (fallback_x, fallback_y)
+
+    def _update_centre_domain_notice(self) -> None:
+        notice = getattr(self, "centre_domain_notice", None)
+        if notice is None:
+            return
+        cx = float(self.editor.center_x.value())
+        cy = float(self.editor.center_y.value())
+        if abs(cx) > 100.0 or abs(cy) > 100.0:
+            notice.setText(
+                f"Note: centre c = ({cx:g}, {cy:g}) lies outside the "
+                "[-100, 100]² preview and search domain."
+            )
+            notice.setVisible(True)
+        else:
+            notice.setVisible(False)
+        self._fit_editor()
+
+    def _validate_edu_xy_fields(self) -> str | None:
+        """Validate all visible (x, y) coordinate fields before adding or applying."""
+        for field in self.findChildren(_XYParenEdit):
+            if not field.isVisibleTo(self):
+                continue
+            parsed = self._parse_xy_strict(field.text())
+            if parsed is None:
+                label = field.property("param_label") or "parameter"
+                field.setStyleSheet(
+                    "QLineEdit { border: 1.5px solid #dc2626; background: #fef2f2; }"
+                )
+                field.setFocus()
+                field.selectAll()
+                return (
+                    f"Invalid coordinate pair for {label}: {field.text()!r}.\n\n"
+                    "Enter two finite numbers formatted as (x, y), "
+                    "for example (-30, -25)."
+                )
+            # Commit valid pending edits even if the field did not fire editingFinished yet.
+            commit_fn = getattr(field, "_commit_fn", None)
+            if callable(commit_fn):
+                commit_fn()
+        return None
 
     def _make_edu_xy_field(self, spin_x, spin_y, base=None, is_minus=False,
-                           refreshers=None) -> QLineEdit:
+                           refreshers=None, label_name: str = "parameter") -> QLineEdit:
         """A 'x, y' text box backed by two (hidden) spinboxes. When ``base`` is a
         coupled pair and this is the '+' field, edits mirror onto the '−' spins.
         ``refreshers`` is the list this field's refresher registers in (lets the
@@ -615,13 +686,22 @@ class BuilderTab(QWidget):
             refreshers = self._edu_xy_refreshers
         field = _XYParenEdit()
         field.setObjectName("educationalXYField")
+        field.setProperty("param_label", label_name)
         field.setFixedWidth(_edu_field_width(field))
 
         def refresh() -> None:
+            field.setStyleSheet("")
             field.setText(f"({spin_x.value():g}, {spin_y.value():g})")
 
         def commit() -> None:
-            x, y = self._parse_xy(field.text(), spin_x.value(), spin_y.value())
+            parsed = self._parse_xy_strict(field.text())
+            if parsed is None:
+                field.setStyleSheet(
+                    "QLineEdit { border: 1.5px solid #dc2626; background: #fef2f2; }"
+                )
+                return
+            field.setStyleSheet("")
+            x, y = parsed
             spin_x.setValue(x)
             spin_y.setValue(y)
             if base is not None and not is_minus and self._edu_coupled.get(base, True):
@@ -631,8 +711,11 @@ class BuilderTab(QWidget):
                 if base in self._edu_minus_refresh:
                     self._edu_minus_refresh[base]()
             refresh()
+            if spin_x is self.editor.center_x:
+                self._update_centre_domain_notice()
             self._schedule_live_plot()
 
+        field._commit_fn = commit
         field.editingFinished.connect(commit)
         refresh()
         # Register in the caller's list, not always the persistent one. Transform
@@ -655,7 +738,7 @@ class BuilderTab(QWidget):
         label.setTextFormat(Qt.TextFormat.RichText)
         label.setFixedWidth(_EDU_LABEL_W)
         rl.addWidget(label)
-        rl.addWidget(self._make_edu_xy_field(spin_x, spin_y))
+        rl.addWidget(self._make_edu_xy_field(spin_x, spin_y, label_name=symbol))
         rl.addWidget(self._educational_help_button(help_key))
         rl.addStretch(1)
         return row
@@ -743,6 +826,7 @@ class BuilderTab(QWidget):
             cb.setChecked(separated)              # fires toggled → rows/labels
         for refresh in getattr(self, "_edu_xy_refreshers", []):
             refresh()
+        self._update_centre_domain_notice()
         # Rebuild transform rows from the loaded spin values.
         self._rebuild_edu_transform_rows()
 
@@ -1208,15 +1292,22 @@ class BuilderTab(QWidget):
         }
         # Transform inner parameters reuse the Generator's per-transform copy in
         # 2D/manual (educational) form: no randomisation modes, manual ± note.
-        base = key[:-5] if key.endswith("_plus") else (
-            key[:-6] if key.endswith("_minus") else key)
-        tf_paras = transform_param_help_paragraphs(
-            self.editor._current_transform_name(), base, educational=True)
-        if tf_paras is not None:
-            title = entries[key][0] if key in entries else f"{base} help"
-            self._show_help_dialog(
-                title, help_body(title.replace(" help", ""), tf_paras), None)
-            return
+        # Keep base-form parameter keys (e.g. p_plus/p_minus) from colliding with
+        # transform parameters that share a base letter (like radial_polytrig's p).
+        _base_param_keys = {
+            "c", "beta", "kappa_plus", "kappa_minus",
+            "p_plus", "p_minus", "p_single", "rotation",
+        }
+        if key not in _base_param_keys:
+            base = key[:-5] if key.endswith("_plus") else (
+                key[:-6] if key.endswith("_minus") else key)
+            tf_paras = transform_param_help_paragraphs(
+                self.editor._current_transform_name(), base, educational=True)
+            if tf_paras is not None:
+                title = entries[key][0] if key in entries else f"{base} help"
+                self._show_help_dialog(
+                    title, help_body(title.replace(" help", ""), tf_paras), None)
+                return
         title, body, formula = entries[key]
         self._show_help_dialog(title, body, formula)
 
@@ -1432,7 +1523,15 @@ class BuilderTab(QWidget):
         self.editor.transform_params_layout.setContentsMargins(0, 0, 0, 0)
         self.editor.transform_params_layout.setHorizontalSpacing(6)
         self.editor.transform_params_layout.setVerticalSpacing(6)
-        self.editor.transform_combo.setFixedWidth(_EDU_DROPDOWN_W)
+        self.editor.transform_combo.setMinimumWidth(_EDU_DROPDOWN_W)
+        fm_edu_tf = self.editor.transform_combo.fontMetrics()
+        max_edu_tf = max(
+            (fm_edu_tf.horizontalAdvance(self.editor.transform_combo.itemText(i))
+             for i in range(self.editor.transform_combo.count())),
+            default=_EDU_DROPDOWN_W,
+        )
+        self.editor.transform_combo.setFixedWidth(max(_EDU_DROPDOWN_W, min(230, max_edu_tf + 32)))
+        self.editor.transform_combo.view().setMinimumWidth(max(_EDU_DROPDOWN_W, max_edu_tf + 42))
         self._configure_transform_combo_tooltips()
         self.editor.btn_add_transform.setStyleSheet("")
         self.editor.btn_add_transform.setMinimumHeight(34)
@@ -1819,6 +1918,10 @@ class BuilderTab(QWidget):
         self.preview_title.hide()
 
         self.visualization_tabs = QTabWidget()
+        self.visualization_tabs.setUsesScrollButtons(True)
+        self.visualization_tabs.tabBar().setStyleSheet(
+            "QTabBar::tab { padding: 6px 6px; font-size: 9pt; }"
+        )
 
         # Tab 1: surface (top) and contour (bottom) of the current landscape,
         # stacked together so both are visible at once.
@@ -2072,15 +2175,21 @@ class BuilderTab(QWidget):
                 ax = fig.add_subplot(111, projection="3d")
                 ax.plot_surface(Xg, Yg, Z, cmap="jet")
                 ax.view_init(elev=30, azim=225)
+                ax.set_xlabel("x1")
+                ax.set_ylabel("x2")
+                style_compact_axes(ax)
+                fig.subplots_adjust(left=0.10, right=0.95, top=0.94, bottom=0.10)
             else:
                 ax = fig.add_subplot(111)
                 ax.set_aspect("equal")
-                ax.contourf(Xg, Yg, Z, levels=20, cmap="jet")
+                contour = ax.contourf(Xg, Yg, Z, levels=20, cmap="jet")
                 ax.set_anchor("C")  # keep the square contour centred
-            ax.set_xlabel("x1")
-            ax.set_ylabel("x2")
-            style_compact_axes(ax)
-            fig.subplots_adjust(left=0.12, right=0.95, top=0.95, bottom=0.12)
+                ax.set_xlabel("x1")
+                ax.set_ylabel("x2")
+                cbar = fig.colorbar(contour, ax=ax, fraction=0.046, pad=0.04)
+                style_compact_axes(ax)
+                style_compact_colorbar(cbar)
+                fig.subplots_adjust(left=0.20, right=0.86, top=0.92, bottom=0.18)
             style_figure(fig, palette)
             canvas = FigureCanvas(fig)
             # Fixed height -> every cell is the same compact size regardless of
@@ -2248,13 +2357,16 @@ class BuilderTab(QWidget):
     def _mark_instance_dirty(self) -> None:
         self._active_composite_idx = None
         self._prepared_block_instances.clear()
+        self._has_unsaved_changes = True
 
     def _prepared_block_instance(self, block: BlockSpec) -> dict:
         """Freeze one core composition for both preview and export."""
         key = id(block)
         if key not in self._prepared_block_instances:
             self._prepared_block_instances[key] = assemble_composite(
-                [copy.deepcopy(block)])
+                [copy.deepcopy(block)],
+                permutation=[0, 1],
+            )
         return self._prepared_block_instances[key]
 
     def on_add_component_clicked(self) -> None:
@@ -2267,6 +2379,11 @@ class BuilderTab(QWidget):
             )
             self.add_btn.setEnabled(False)
             return
+        err = self._validate_edu_xy_fields()
+        if err is not None:
+            QMessageBox.warning(self, "Invalid Parameter", err)
+            return
+        self._live_timer.stop()
         self.editor._refresh_params_to_controller()
         cfg = self.editor.controller.build_cfg()
         block = self.inventory.staged_blocks[block_idx]
@@ -2292,11 +2409,15 @@ class BuilderTab(QWidget):
         self._active_block_idx = block_idx
         self._component_apply_idx = None
         self._editing_component_idx = None
+        self._loaded_target = None
         self._set_component_edit_state(None)
         block_item = self.project_tree.topLevelItem(block_idx)
         if block_item is not None:
             self.project_tree.setCurrentItem(block_item)
         self._set_component_editor_enabled(False)
+        self._live_timer.stop()
+        self.blocks_list.setCurrentRow(block_idx)
+        self.on_plot_block_clicked()
 
     def on_reset_parameters_clicked(self) -> None:
         """The 'Reset Parameters' button: reset the form, then confirm."""
@@ -2314,7 +2435,9 @@ class BuilderTab(QWidget):
         # (greyed) until an existing component is selected for editing.
         self._editing_component_idx = None
         self._component_apply_idx = None
+        self._loaded_target = None
         self.apply_changes_btn.setEnabled(False)
+        self.add_btn.setEnabled(self._active_block_idx is not None)
         self._set_component_edit_state(None)
         self._refresh_transform_rows()
         self._schedule_live_plot()
@@ -2326,6 +2449,10 @@ class BuilderTab(QWidget):
         self.on_create_new_component_clicked()
 
     def on_apply_changes_clicked(self) -> None:
+        err = self._validate_edu_xy_fields()
+        if err is not None:
+            QMessageBox.warning(self, "Invalid Parameter", err)
+            return
         if (
             self._transform_apply_idx is not None
             and 0 <= self._transform_apply_idx < len(self.editor.controller.state.T_seq)
@@ -2351,6 +2478,7 @@ class BuilderTab(QWidget):
             self._component_apply_idx is not None
             and 0 <= self._component_apply_idx < len(self.inventory.staged_components)
         ):
+            self._live_timer.stop()
             self._on_save_component(self._component_apply_idx)
             self._loaded_cfg_repr = self._editor_cfg_repr()   # saved state matches the editor
             self._notify_changes_applied()
@@ -2448,7 +2576,34 @@ class BuilderTab(QWidget):
                   and self._editing_component_idx > idx):
                 self._editing_component_idx -= 1
         elif kind == "block" and 0 <= idx < len(self.inventory.staged_blocks):
-            self.inventory.staged_blocks.pop(idx)
+            removed_block = self.inventory.staged_blocks.pop(idx)
+            removed_comps = set(id(c) for c in removed_block.components)
+            if removed_comps:
+                old_comp_apply = (
+                    self.inventory.staged_components[self._component_apply_idx]
+                    if self._component_apply_idx is not None
+                    and 0 <= self._component_apply_idx < len(self.inventory.staged_components)
+                    else None
+                )
+                old_comp_edit = (
+                    self.inventory.staged_components[self._editing_component_idx]
+                    if self._editing_component_idx is not None
+                    and 0 <= self._editing_component_idx < len(self.inventory.staged_components)
+                    else None
+                )
+                self.inventory.staged_components = [
+                    c for c in self.inventory.staged_components if id(c) not in removed_comps
+                ]
+                self._component_apply_idx = (
+                    self.inventory.staged_components.index(old_comp_apply)
+                    if old_comp_apply is not None and old_comp_apply in self.inventory.staged_components
+                    else None
+                )
+                self._editing_component_idx = (
+                    self.inventory.staged_components.index(old_comp_edit)
+                    if old_comp_edit is not None and old_comp_edit in self.inventory.staged_components
+                    else None
+                )
             self._mark_instance_dirty()
             if self._block_apply_idx == idx:
                 self._block_apply_idx = None
@@ -2461,13 +2616,22 @@ class BuilderTab(QWidget):
                 self.add_btn.setEnabled(False)
             elif self._active_block_idx is not None and self._active_block_idx > idx:
                 self._active_block_idx -= 1
+        self._loaded_target = None
         self._reindex_component_labels()
         self._refresh_components_table()
         self._refresh_blocks_list()
         self._refresh_project_tree()
         self._refresh_summary()
         self._set_component_edit_state(self._editing_component_idx)
-        self._set_component_editor_enabled(bool(self.inventory.staged_blocks))
+        keep_editor = (
+            self._active_block_idx is not None
+            or self._editing_component_idx is not None
+            or self._component_apply_idx is not None
+        )
+        self._set_component_editor_enabled(keep_editor)
+        self.add_btn.setEnabled(
+            self._active_block_idx is not None and self._component_apply_idx is None
+        )
 
     def _on_clone_component(self, idx: int) -> None:
         """Duplicate a component as an independent copy.
@@ -2618,10 +2782,15 @@ class BuilderTab(QWidget):
         )
         self._active_composite_idx = self.inventory.add_composite(ref)
         self._refresh_summary()
-        self.status_label.setText(f"Status: Built {label}")
-        Xg, Yg, X = self._grid_2d()
-        Z = self._compute_instance_landscape(composite, X).reshape(Xg.shape)
-        self._render_landscape(Xg, Yg, Z, "Built instance")
+        if int(composite.get("d", 0)) == 2:
+            self.status_label.setText(f"Status: Built {label}")
+            Xg, Yg, X = self._grid_2d()
+            Z = self._compute_instance_landscape(composite, X).reshape(Xg.shape)
+            self._render_landscape(Xg, Yg, Z, "Built instance")
+        else:
+            self.status_label.setText(
+                f"Status: Built {label} (d={composite.get('d')}; 2-D preview is available for d=2 only)"
+            )
 
     def on_save_instance_clicked(self) -> None:
         if self._active_composite_idx is None:
@@ -2653,6 +2822,7 @@ class BuilderTab(QWidget):
             return
         ref.saved_path = written
         ref.label = os.path.basename(written)
+        self._has_unsaved_changes = False
         self._refresh_summary()
         self.status_label.setText(f"Status: Saved {ref.label}")
         QMessageBox.information(self, "Saved", f"Saved instance to {written}.")
@@ -2695,6 +2865,7 @@ class BuilderTab(QWidget):
             QMessageBox.critical(self, "Save instance", str(exc))
             return
         label = os.path.basename(written)
+        self._has_unsaved_changes = False
         self.status_label.setText(f"Status: Saved {label}")
         QMessageBox.information(self, "Saved", f"Saved instance to {written}.")
 
@@ -3502,11 +3673,12 @@ class BuilderTab(QWidget):
         self.editor.set_transform_type(str(transform.get("name", "")))
         widgets = self.editor.transform_param_widgets
         for key, value in dict(transform.get("params", {})).items():
-            if isinstance(value, (list, tuple)):
+            if isinstance(value, (list, tuple, np.ndarray)):
                 for suffix, item in zip(("_x", "_y"), value):
                     self._set_widget_value(widgets.get(key + suffix), item)
             else:
                 self._set_widget_value(widgets.get(key), value)
+        self._rebuild_edu_transform_rows()
 
     @staticmethod
     def _set_widget_value(widget, value) -> None:
@@ -3635,6 +3807,7 @@ class BuilderTab(QWidget):
                 self._loaded_target = prev_target
                 self._reselect_current_component()
                 return
+        self._live_timer.stop()
         self._loaded_target = target
         if kind == "component":
             if item.parent() is not None:
@@ -3792,7 +3965,7 @@ class BuilderTab(QWidget):
 
         cf = self.contour_fig
         cf.clear()
-        cf.subplots_adjust(left=0.08, right=0.92, top=0.90, bottom=0.14)
+        cf.subplots_adjust(left=0.18, right=0.88, top=0.88, bottom=0.18)
         ax_c = cf.add_subplot(111)
         ax_c.set_aspect("equal")
         contour = ax_c.contourf(Xg, Yg, Z, levels=24, cmap="jet")

@@ -48,6 +48,73 @@ def _repair_trends(bundle, tasks):
                 ResultStore._rebuild_trace(cx, task['runset_uid'], budget=task['fe_budget'])
 
 
+def _finalize_sqlite_for_export(db_path: Path) -> None:
+    """Switch a copied SQLite DB out of WAL mode so no -wal/-shm sidecars remain."""
+    if not db_path.is_file():
+        return
+    with closing(sqlite3.connect(db_path)) as cx:
+        cx.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        cx.execute("PRAGMA journal_mode = DELETE")
+        cx.commit()
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(str(db_path) + suffix)
+        if sidecar.is_file():
+            try:
+                sidecar.unlink()
+            except OSError:
+                pass
+
+
+def _collect_export_integrity(root: Path, groups: dict) -> dict | None:
+    """Combine current and run-time protected-file integrity checks for manifest.json."""
+    from portal_studio.experiment_runner.integrity import check_protected_integrity
+
+    current = check_protected_integrity()
+    if current is None:
+        return None
+    issues = list(current["issues"])
+    manifest_sha = current["protected_manifest_sha256"]
+    run_time_verified = True
+    for _source, (bundle_name, _uids) in groups.items():
+        summary_path = root / bundle_name / "summary.sqlite"
+        if not summary_path.is_file():
+            continue
+        with closing(_read_db(summary_path)) as cx:
+            if "meta" not in _tables(cx):
+                continue
+            row = cx.execute(
+                "SELECT value FROM meta WHERE key='protected_integrity'"
+            ).fetchone()
+            if not row:
+                continue
+            try:
+                rec = json.loads(row[0])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if not isinstance(rec, dict):
+                continue
+            if not rec.get("protected_files_verified", True):
+                run_time_verified = False
+                for issue in rec.get("issues", []):
+                    tagged = f"at_run_time({bundle_name}): {issue}"
+                    if tagged not in issues:
+                        issues.append(tagged)
+            run_sha = rec.get("protected_manifest_sha256")
+            if run_sha and run_sha != manifest_sha:
+                run_time_verified = False
+                tagged = (
+                    f"at_run_time({bundle_name}): manifest digest mismatch "
+                    f"({run_sha[:16]} vs {manifest_sha[:16]})"
+                )
+                if tagged not in issues:
+                    issues.append(tagged)
+    return {
+        **current,
+        "protected_files_verified": bool(current["protected_files_verified"] and run_time_verified),
+        "issues": issues,
+    }
+
+
 def _snapshot(source, destination, uids, *, trend=False):
     """Take a consistent backup, retaining only selected runsets."""
     with closing(_read_db(source)) as src, closing(sqlite3.connect(destination)) as dst:
@@ -175,10 +242,16 @@ def export_finished_tasks(tasks: list[dict], path: str | Path) -> Path:
             if (source / "trend.sqlite").is_file():
                 _snapshot(source / "trend.sqlite", dest / "trend.sqlite", uids, trend=True)
             _repair_trends(dest, [r['task'] for r in records if r['bundle'] == name])
+            _finalize_sqlite_for_export(dest / "summary.sqlite")
+            _finalize_sqlite_for_export(dest / "trend.sqlite")
         for record in records:
             _validate_task(record["task"], root / record["bundle"] if record["bundle"] else None)
+        manifest_payload = {"format": FORMAT, "version": VERSION, "tasks": records}
+        integrity = _collect_export_integrity(root, groups)
+        if integrity is not None:
+            manifest_payload["integrity"] = integrity
         (root / "manifest.json").write_text(json.dumps(
-            {"format": FORMAT, "version": VERSION, "tasks": records}, indent=2, allow_nan=False), encoding="utf-8")
+            manifest_payload, indent=2, allow_nan=False), encoding="utf-8")
         _write_csvs(root, records)
         # Replace the destination only after a complete archive has been written.
         fd, staging = tempfile.mkstemp(prefix=".portal-results-", suffix=".zip", dir=path.parent)
@@ -186,7 +259,7 @@ def export_finished_tasks(tasks: list[dict], path: str | Path) -> Path:
         try:
             with zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED) as archive:
                 for file in sorted(root.rglob("*")):
-                    if file.is_file():
+                    if file.is_file() and not file.name.endswith(("-wal", "-shm", "-journal")):
                         archive.write(file, file.relative_to(root).as_posix())
             os.replace(staging, path)
         finally:
@@ -207,6 +280,8 @@ def import_finished_tasks(path: str | Path, destination: str | Path) -> list[dic
             if len(names) != len(set(names)):
                 raise ValueError("The archive contains duplicate entries.")
             manifest = json.loads(archive.read("manifest.json"))
+            if not isinstance(manifest, dict):
+                raise ValueError("Invalid finished-results archive manifest.")
             if manifest.get("format") != FORMAT or manifest.get("version") != VERSION:
                 raise ValueError("Unsupported finished-results archive. Task-settings JSONL is not a result archive.")
             records = manifest.get("tasks")
@@ -214,6 +289,8 @@ def import_finished_tasks(path: str | Path, destination: str | Path) -> list[dic
                 raise ValueError("The archive contains no finished tasks.")
             groups = set()
             for record in records:
+                if not isinstance(record, dict) or "bundle" not in record:
+                    raise ValueError("Invalid task record in archive manifest.")
                 name = record["bundle"]
                 if name is not None:
                     # Archive paths are never used as arbitrary filesystem paths.

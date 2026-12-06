@@ -29,6 +29,7 @@ import numpy as np
 
 from portal_studio.algorithms.runner import RunCanceled
 from portal_studio.experiment_runner.config import BatchConfig
+from portal_studio.experiment_runner.integrity import check_protected_integrity
 from portal_studio.experiment_runner.runner import RunUnit, execute_run
 from portal_studio.experiment_runner.store import ResultStore
 
@@ -59,6 +60,7 @@ class BatchProgress:
     message: str = ""
     failures: tuple[RunFailure, ...] = ()
     runset_counts: dict[str, int] | None = None  # Settled persisted counts on terminal snapshots.
+    canceled_runsets: tuple[str, ...] = ()
 
     @property
     def failed_runs(self) -> int:
@@ -144,7 +146,12 @@ class BatchScheduler:
         self.composite = composite
         self.output_dir = output_dir
         self.batch_id = batch_id or _new_batch_id()
+        self._lock = threading.Lock()
         self._cancel = threading.Event()
+        self._canceled_runsets: set[str] = set()
+        self._notified_canceled_runsets: set[str] = set()
+        self._runset_cancel_paths: dict[str, str] = {}
+        self._active_futures: dict[Future, RunUnit] = {}
         self._units = build_run_units(cfg)
         self._completed = 0
         self._failures: list[RunFailure] = []
@@ -152,7 +159,9 @@ class BatchScheduler:
             uid: len(units) for uid, units in _group_by_runset(self._units).items()
         }
         self._successful_indices: dict[str, set[int]] = {}
+        self._settled_indices: dict[str, set[int]] = {}
         self._finished_runsets: set[str] = set()
+        self._assign_cancel_paths()
 
     # ─────────────────────────── public surface ─────────────────────
 
@@ -160,9 +169,66 @@ class BatchScheduler:
     def total_runs(self) -> int:
         return len(self._units)
 
+    def _assign_cancel_paths(self) -> None:
+        for uid in self._runset_expected:
+            flag_path = os.path.join(
+                self.output_dir,
+                f".cancel_{self.batch_id}_{_stable_hash(uid):08x}",
+            )
+            self._runset_cancel_paths[uid] = flag_path
+        for unit in self._units:
+            unit.cancel_flag_path = self._runset_cancel_paths.get(unit.runset_uid)
+
+    @staticmethod
+    def _touch_cancel_file(path: str | None) -> None:
+        if not path:
+            return
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb"):
+                pass
+        except OSError:
+            pass
+
+    def _cleanup_cancel_files(self) -> None:
+        for path in self._runset_cancel_paths.values():
+            try:
+                if os.path.exists(path):
+                    os.remove(path)
+            except OSError:
+                pass
+
+    def _is_runset_canceled(self, runset_uid: str) -> bool:
+        with self._lock:
+            return runset_uid in self._canceled_runsets
+
     def cancel(self) -> None:
-        """Cooperative cancel — flips the flag; in-flight units finish."""
+        """Cooperative cancel — flips the flag and signals in-flight workers."""
         self._cancel.set()
+        with self._lock:
+            paths = list(self._runset_cancel_paths.values())
+            futures = list(self._active_futures)
+        for path in paths:
+            self._touch_cancel_file(path)
+        for fut in futures:
+            fut.cancel()
+
+    def cancel_runset(self, runset_uid: str) -> None:
+        """Cancel one individual runset without interrupting sibling runsets."""
+        with self._lock:
+            if (runset_uid not in self._runset_expected
+                    or runset_uid in self._finished_runsets
+                    or runset_uid in self._canceled_runsets):
+                return
+            self._canceled_runsets.add(runset_uid)
+            flag_path = self._runset_cancel_paths.get(runset_uid)
+            matching_futures = [
+                fut for fut, unit in self._active_futures.items()
+                if unit.runset_uid == runset_uid
+            ]
+        self._touch_cancel_file(flag_path)
+        for fut in matching_futures:
+            fut.cancel()
 
     def run(self, *, progress: Callable[[BatchProgress], None] | None = None,
             unit_finished: Callable[[dict[str, Any]], None] | None = None,
@@ -193,6 +259,14 @@ class BatchScheduler:
         if self._cancel.is_set():
             return self._finalise(progress, status="canceled",
                                   message="canceled by user")
+        with self._lock:
+            all_canceled = (
+                bool(self._runset_expected)
+                and len(self._canceled_runsets) == len(self._runset_expected)
+            )
+        if all_canceled:
+            return self._finalise(progress, status="canceled",
+                                  message="canceled by user")
         message = (f"{self._completed}/{self.total_runs} runs succeeded; "
                    f"{len(self._failures)} runs failed.") if self._failures else ""
         return self._finalise(progress, status="finished", message=message)
@@ -202,14 +276,19 @@ class BatchScheduler:
     def _init_store(self) -> ResultStore:
         store = ResultStore(self.output_dir)
         store.ensure_schema()
-        store.write_meta({
+        meta = {
             "batch_id": self.batch_id,
             "fe_budget": self.cfg.fe_budget,
             "metric_outputs": self.cfg.metric_outputs,
             "composite_path": self.cfg.composite_path,
             "started_at": _utcnow(),
             "run_failures": [],
-        })
+        }
+        integrity = check_protected_integrity()
+        if integrity is not None:
+            meta["protected_integrity"] = integrity
+            meta["protected_manifest_sha256"] = integrity["protected_manifest_sha256"]
+        store.write_meta(meta)
         # Pre-declare every runset so the GUI can render rows immediately.
         for runset_uid, units in _group_by_runset(self._units).items():
             store.declare_runset(
@@ -233,22 +312,54 @@ class BatchScheduler:
                             progress: Callable[[BatchProgress], None] | None,
                             unit_finished: Callable[[dict[str, Any]], None] | None,
                             ) -> None:
-        for unit in units:
+        for idx, unit in enumerate(units):
             if self._cancel.is_set():
                 return
+            if self._is_runset_canceled(unit.runset_uid):
+                self._mark_unit_settled(unit)
+                self._maybe_finalize_canceled_runset(unit.runset_uid, unit_finished)
+                continue
             try:
                 out = execute_run(unit, self.composite, self.output_dir)
             except RunCanceled:
+                if self._is_runset_canceled(unit.runset_uid):
+                    self._mark_unit_settled(unit)
+                    self._sweep_canceled_remaining(units[idx + 1:], unit_finished)
+                    self._maybe_finalize_canceled_runset(unit.runset_uid, unit_finished)
+                    continue
                 self.cancel()
                 return
             except Exception as exc:
+                self._mark_unit_settled(unit)
+                if self._is_runset_canceled(unit.runset_uid):
+                    self._sweep_canceled_remaining(units[idx + 1:], unit_finished)
+                    self._maybe_finalize_canceled_runset(unit.runset_uid, unit_finished)
+                    continue
                 self._record_failure(unit, exc, progress)
                 continue
+            self._mark_unit_settled(unit)
             self._completed += 1
             out = self._finish_successful_runset(unit, out)
             self._emit_progress(progress, "running")
             if unit_finished is not None:
                 unit_finished(out)
+            self._sweep_canceled_remaining(units[idx + 1:], unit_finished)
+
+    def _sweep_canceled_remaining(
+        self,
+        remaining_units: list[RunUnit],
+        unit_finished: Callable[[dict[str, Any]], None] | None,
+    ) -> None:
+        """Immediately settle queued serial units belonging to canceled runsets."""
+        with self._lock:
+            canceled = set(self._canceled_runsets) - self._notified_canceled_runsets
+        if not canceled:
+            return
+        for pending in remaining_units:
+            if pending.runset_uid in canceled:
+                self._mark_unit_settled(pending)
+        for uid in canceled:
+            self._maybe_finalize_canceled_runset(uid, unit_finished)
 
     def _run_parallel(self, max_workers: int,
                       progress: Callable[[BatchProgress], None] | None,
@@ -261,25 +372,42 @@ class BatchScheduler:
         done: set[int] = set()      # id() of units whose result we collected
         try:
             with ProcessPoolExecutor(max_workers=max_workers) as pool:
-                futures: dict[Future, RunUnit] = {
-                    pool.submit(execute_run, u, self.composite, self.output_dir): u
-                    for u in self._units
-                }
-                for fut in as_completed(futures):
-                    if self._cancel.is_set():
-                        self._settle_canceled_futures(futures, done, progress, unit_finished)
-                        return
-                    self._collect_future(fut, futures[fut], done, progress, unit_finished)
-                    if self._cancel.is_set():
-                        self._settle_canceled_futures(futures, done, progress, unit_finished)
-                        return
+                futures: dict[Future, RunUnit] = {}
+                for u in self._units:
+                    if self._is_runset_canceled(u.runset_uid):
+                        done.add(id(u))
+                        self._mark_unit_settled(u)
+                        self._maybe_finalize_canceled_runset(u.runset_uid, unit_finished)
+                        continue
+                    futures[pool.submit(execute_run, u, self.composite, self.output_dir)] = u
+                with self._lock:
+                    self._active_futures = dict(futures)
+                    already_canceled = set(self._canceled_runsets)
+                for fut, u in futures.items():
+                    if u.runset_uid in already_canceled:
+                        fut.cancel()
+                try:
+                    for fut in as_completed(futures):
+                        if self._cancel.is_set():
+                            self._settle_canceled_futures(futures, done, progress, unit_finished)
+                            return
+                        self._collect_future(fut, futures[fut], done, progress, unit_finished)
+                        if self._cancel.is_set():
+                            self._settle_canceled_futures(futures, done, progress, unit_finished)
+                            return
+                finally:
+                    with self._lock:
+                        self._active_futures.clear()
         except BrokenProcessPool:
-            # If the process pool fails, retry unsettled units serially.
+            # If the process pool fails, retry unsettled non-canceled units serially.
             # ``record_run`` replaces rows by run_uid, so a result persisted
             # before a lost worker response does not create a duplicate.
             if self._cancel.is_set():
                 return
-            remaining = [u for u in self._units if id(u) not in done]
+            remaining = [
+                u for u in self._units
+                if id(u) not in done and not self._is_runset_canceled(u.runset_uid)
+            ]
             self._run_units_serially(remaining, progress, unit_finished)
 
     def _collect_future(self, future: Future, unit: RunUnit, done: set[int],
@@ -293,23 +421,63 @@ class BatchScheduler:
             out = future.result()
         except CancelledError:
             done.add(id(unit))
+            self._mark_unit_settled(unit)
+            if self._is_runset_canceled(unit.runset_uid):
+                self._maybe_finalize_canceled_runset(unit.runset_uid, unit_finished)
             return
         except BrokenProcessPool:
             raise
         except RunCanceled:
             done.add(id(unit))
-            self.cancel()
+            self._mark_unit_settled(unit)
+            if self._is_runset_canceled(unit.runset_uid):
+                self._maybe_finalize_canceled_runset(unit.runset_uid, unit_finished)
+            else:
+                self.cancel()
             return
         except Exception as exc:
             done.add(id(unit))
+            self._mark_unit_settled(unit)
+            if self._is_runset_canceled(unit.runset_uid):
+                self._maybe_finalize_canceled_runset(unit.runset_uid, unit_finished)
+                return
             self._record_failure(unit, exc, progress)
             return
         done.add(id(unit))
+        self._mark_unit_settled(unit)
         self._completed += 1
         out = self._finish_successful_runset(unit, out)
         self._emit_progress(progress, 'running')
         if unit_finished is not None:
             unit_finished(out)
+        if self._is_runset_canceled(unit.runset_uid):
+            self._maybe_finalize_canceled_runset(unit.runset_uid, unit_finished)
+
+    def _mark_unit_settled(self, unit: RunUnit) -> None:
+        self._settled_indices.setdefault(unit.runset_uid, set()).add(unit.run_index)
+
+    def _maybe_finalize_canceled_runset(
+        self,
+        runset_uid: str,
+        unit_finished: Callable[[dict[str, Any]], None] | None,
+    ) -> None:
+        if (runset_uid in self._finished_runsets
+                or runset_uid in self._notified_canceled_runsets):
+            return
+        settled = self._settled_indices.get(runset_uid, set())
+        if len(settled) < self._runset_expected.get(runset_uid, 0):
+            return
+        store = ResultStore(self.output_dir)
+        persisted = store.load_run_scalars(runset_uid)
+        runs_done = len(persisted.get('final_error', []))
+        store.set_runset_status(runset_uid, 'canceled', finished_at=_utcnow())
+        self._notified_canceled_runsets.add(runset_uid)
+        if unit_finished is not None:
+            unit_finished({
+                'runset_uid': runset_uid,
+                'runset_canceled': True,
+                'runs_done': runs_done,
+            })
 
     def _finish_successful_runset(self, unit: RunUnit, out: dict) -> dict:
         """Commit completion before notifying the GUI, independently of peers."""
@@ -318,6 +486,7 @@ class BatchScheduler:
         if (len(indices) == self._runset_expected[unit.runset_uid]
                 and unit.runset_uid not in self._finished_runsets
                 and not self._cancel.is_set()
+                and not self._is_runset_canceled(unit.runset_uid)
                 and not any(f.runset_uid == unit.runset_uid for f in self._failures)):
             store = ResultStore(self.output_dir)
             persisted = store.load_run_scalars(unit.runset_uid)
@@ -376,14 +545,20 @@ class BatchScheduler:
     def _finalise(self,
                   progress: Callable[[BatchProgress], None] | None,
                   *, status: str, message: str = "") -> BatchProgress:
+        self._cleanup_cancel_files()
         store = ResultStore(self.output_dir)
         failed_runsets = {failure.runset_uid for failure in self._failures}
+        with self._lock:
+            canceled_runsets = set(self._canceled_runsets)
         runset_counts = {}
         for uid, units in _group_by_runset(self._units).items():
             scalars = store.load_run_scalars(uid)
             runset_counts[uid] = len(scalars.get('final_error', []))
             if uid in self._finished_runsets:
                 # A later cancellation or failure belongs to unfinished peers.
+                continue
+            if uid in canceled_runsets:
+                store.set_runset_status(uid, 'canceled', finished_at=_utcnow())
                 continue
             complete = runset_counts[uid] == len(units)
             terminal = ('canceled' if status == 'canceled' else
@@ -395,7 +570,8 @@ class BatchScheduler:
             batch_id=self.batch_id, status=status,
             total_runs=self.total_runs,
             completed_runs=self._completed, message=message,
-            failures=tuple(self._failures), runset_counts=runset_counts)
+            failures=tuple(self._failures), runset_counts=runset_counts,
+            canceled_runsets=tuple(sorted(canceled_runsets)))
         if progress is not None:
             progress(final)
         return final

@@ -57,12 +57,16 @@ class CompositeAssemblyError(ValueError):
     """Raised when composite assembly inputs are invalid."""
 
 
-def assemble_composite(blocks: List[BlockSpec]) -> dict:
+def assemble_composite(
+    blocks: List[BlockSpec],
+    *,
+    permutation: Optional[List[int]] = None,
+) -> dict:
     """Build a PORTAL composite dict from staged blocks.
 
     Each block's components are compiled into a single multi-component
     instance, then combined with ``compose_blocks``. Automatic index
-    assignment uses a random permutation when ``indices_strategy == 'auto'``.
+    assignment uses a random permutation when ``permutation`` is ``None``.
     """
     if not blocks:
         raise CompositeAssemblyError("a composite needs at least one block")
@@ -88,7 +92,7 @@ def assemble_composite(blocks: List[BlockSpec]) -> dict:
 
     block_instances = [_block_to_instance(blk) for blk in blocks]
     weights = [blk.weight for blk in blocks]
-    return compose_blocks(block_instances, weights=weights)
+    return compose_blocks(block_instances, weights=weights, permutation=permutation)
 
 
 _merge_K1_instances = merge_k1_instances

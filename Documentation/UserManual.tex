@@ -92,7 +92,7 @@
 \titlespacing*{\subsection}{0pt}{1.5ex plus 0.4ex minus 0.2ex}{0.8ex}
 \titlespacing*{\subsubsection}{0pt}{1.2ex plus 0.3ex minus 0.2ex}{0.6ex}
 
-\title{PORTAL Studio: Research Workflow User Guide}
+\title{PORTAL Studio: User Manual}
 \author{PORTAL Contributors}
 
 \begin{document}
@@ -135,21 +135,21 @@ writable checkout and start with a small FE budget.
 \section{The PORTAL Framework}
 \label{sec:manual:conceptual}
 
-PORTAL is a framework for constructing continuous black-box optimisation problems with controllable landscape structure. Users assemble problems with selected basin geometry, conditioning, variable interaction, ruggedness, multimodality, and block-wise composition.
+PORTAL is a framework for constructing continuous black-box optimization problems with controllable landscape structure. Users assemble problems with selected basin geometry, conditioning, variable interaction, ruggedness, multimodality, and block-wise composition.
 
 The framework background is described in the public preprint~\cite{portal2025framework}. This guide explains the operations available in Studio's three workspaces and identifies the separate suite-construction and augmentation runners where relevant.
 
 PORTAL problems are constructed through three layers:
 
 \begin{itemize}
-\item \textbf{Layer~1 -- Component.} A component is the basic basin-forming object. It defines its centre, mathematical formulation, curvature, conditioning, orientation, objective-value offset, and optional transformations.
+\item \textbf{Layer~1 -- Component.} A component is the basic basin-forming object. It defines its center, mathematical formulation, curvature, conditioning, orientation, objective-value offset, and optional transformations.
 
 \item \textbf{Layer~2 -- Landscape.} One or more components of the same dimension are combined into a landscape. When multiple components are used, the lower-envelope construction creates competing component basins across the search space.
 
 \item \textbf{Layer~3 -- Block-wise composition.} Landscapes defined over different variable blocks are combined through weighted contributions to form the complete objective function. Multiple blocks allow partial separability and heterogeneous structures or contribution strengths across variable groups.
 \end{itemize}
 
-Table~\ref{tab:manual:key-terms} summarises the main PORTAL terms used throughout this guide.
+Table~\ref{tab:manual:key-terms} summarizes the main PORTAL terms used throughout this guide.
 
 \begin{table}[H]
 \centering
@@ -166,7 +166,7 @@ Table~\ref{tab:manual:key-terms} summarises the main PORTAL terms used throughou
 A complete, reproducible PORTAL structural and parameter specification. \\
 
 \textbf{Component} &
-The Layer~1 basin-forming object, with its own formulation, centre, shape controls, orientation, objective-value offset, and optional transformations. \\
+The Layer~1 basin-forming object, with its own formulation, center, shape controls, orientation, objective-value offset, and optional transformations. \\
 
 \textbf{Landscape} &
 A Layer~2 function formed from one or more components of the same dimension. With multiple components, the lower-envelope construction creates competing component basins. \\
@@ -174,40 +174,36 @@ A Layer~2 function formed from one or more components of the same dimension. Wit
 \textbf{Block} &
 A subset of decision variables with its own landscape and contribution weight in the Layer~3 composition. \\
 
-\textbf{Realisation} &
+\textbf{Realization} &
 A mode-specific use or controlled derivation of a source recipe for evaluation. \\
 
 \textbf{Instance} &
-The concrete objective landscape defined by the resulting specification and used for inspection, analysis, or optimisation. \\
+The concrete objective landscape defined by the resulting specification and used for inspection, analysis, or optimization. \\
 
 \bottomrule
 \end{tabular}
 \end{table}
 
-PORTAL uses minimisation: components compete within a block, and positively weighted block landscapes are added over disjoint variable sets. This separates the blocks additively; interactions can remain within each block, including those created by component competition.
+PORTAL uses minimization: components compete within a block, and positively weighted block landscapes are added over disjoint variable sets. This separates the blocks additively; interactions can remain within each block, including those created by component competition.
 
-The known optimum requires valid component parameters and minimising centres inside the evaluation domain. Components can have additional minimisers, and competition can hide individual basins. Studio assigns each variable to one block, allowing all blocks to attain their minima simultaneously. If blocks shared variables, their minimising values could conflict.
+The known optimum requires valid component parameters and minimizing centers inside the evaluation domain. Components can have additional minimizers, and competition can hide individual basins. Studio assigns each variable to one block, allowing all blocks to attain their minima simultaneously. If blocks shared variables, their minimizing values could conflict.
 
 \section{PORTAL Studio Workflow Overview}
 \label{sec:manual:studio-provides}
 
-PORTAL Studio is organised around three connected workspaces:
+PORTAL Studio is organized around three connected workspaces:
 
 \begin{itemize}
 \item \textbf{Generator:} authors PORTAL recipes and prepares concrete instances for analysis or evaluation. Users can inspect generated parameters, perform Exploratory Landscape Analysis (ELA), save instances as PORTAL JSON files, or select prepared instances in the Experiment workspace.
 
-\item \textbf{Experiment:} evaluates optimisers on PORTAL instances under reproducible run settings. It accepts instances prepared in Generator or loaded from PORTAL JSON files, supports built-in and user-added optimisers, and records repeated-run results for convergence analysis, final absolute error summaries, and statistical comparison.
+\item \textbf{Experiment:} evaluates optimizers on PORTAL instances under reproducible run settings. It accepts instances prepared in Generator or loaded from PORTAL JSON files, supports built-in and user-added optimizers, and records repeated-run results for convergence analysis, final absolute error summaries, and statistical comparison.
 
-\item \textbf{Education:} provides interactive two-dimensional authoring, visualisation, and optimiser demonstrations. Users can edit component parameters directly, inspect components and complete landscapes, compare configurations side by side, and evaluate built-in or user-added optimisers.
+\item \textbf{Education:} provides interactive two-dimensional authoring, visualization, and optimizer demonstrations. Users can edit component parameters directly, inspect components and complete landscapes, compare configurations side by side, and evaluate built-in or user-added optimizers.
 \end{itemize}
 
-For research workflows, problems are typically constructed and characterised in Generator and then evaluated in Experiment. Education provides a complementary two-dimensional environment for visual exploration, teaching, demonstration, and controlled comparison of landscape configurations.
+For research workflows, problems are typically constructed and characterized in Generator and then evaluated in Experiment. Education provides a complementary two-dimensional environment for visual exploration, teaching, demonstration, and controlled comparison of landscape configurations.
 
-To start Studio, install the repository requirements in the configured project environment and run the following from the repository root:
-\begin{quote}\ttfamily
-python -m portal\_studio.gui.app
-\end{quote}
-The GUI uses PySide6; the active environment determines the available numerical and optional solver packages. Keep the saved instance, software revision, package versions, solver settings, budgets, and seeds with research results.
+Keep the saved instance, software revision, package versions, solver settings, budgets, and seeds with research results.
 
 For automated benchmark curation and train/test construction, use
 \path{run_suite_pipeline.py}. It performs measurement, feature preparation,
@@ -218,12 +214,12 @@ without running ELA or optimizers; see
 \path{Recipe_Selection/augmentation_pipeline/README.md}.
 
 \paragraph{First-use walkthrough.}
-The following route produces a saved problem, an ELA export, and optimisation results; the later sections explain each setting.
+The following route produces a saved problem, an ELA export, and optimization results; the later sections explain each setting.
 \begin{enumerate}
 \item In \emph{Generator}, select \emph{+ Add Block}. Use the block-row plus control to open a new component, configure its parameters, and select \emph{+ Add Component}.
 \item Select \emph{Prepare Instance for ELA}, then \emph{Save Instance JSON} to preserve the concrete problem.
-\item In the ELA panel, tick the prepared instance, choose the sample factor and feature groups, and select \emph{Run ELA}. Choose the Excel output file when prompted.
-\item Open \emph{Experiment}: the instance prepared in Generator automatically appears in the \emph{Problem instance} list. Select it, or use \emph{Load Instance} to load a saved JSON file. Choose \emph{Source}, \emph{Algorithm}, algorithm parameters, run count, FE budget, seed policy, and realisation type. Select \emph{+ Add Task}.
+\item In the ELA panel, verify that the prepared instance is checked, choose the sample factor and feature groups, select \emph{Run ELA}, confirm the export prompt, and choose the Excel output file.
+\item Open \emph{Experiment}: the instance prepared in Generator automatically appears in the \emph{Problem instance} list. Select it, or use \emph{Load Instance} to load a saved JSON file. Choose \emph{Source}, \emph{Algorithm}, algorithm parameters, run count, FE budget, seed policy, and realization type. Select \emph{+ Add Task}.
 \item Tick the task in \emph{Pending Tasks}, choose the pool and workers, and select \emph{Run Selected Tasks}.
 \item Check the terminal state and error summaries in \emph{Finished Tasks}. Select the completed task in \emph{Statistical Analysis} for \emph{Trend Plots} or \emph{Box Plots}; statistical tests require multiple compatible completed tasks.
 \end{enumerate}
@@ -231,7 +227,7 @@ The following route produces a saved problem, an ELA export, and optimisation re
 \subsection{Data and File Operations}
 \label{ssec:manual:data-operations}
 
-PORTAL Studio supports several forms of inspection, modification, persistence, and export across the three workspaces. Table~\ref{tab:manual:data-operations} summarises their roles.
+PORTAL Studio supports several forms of inspection, modification, persistence, and export across the three workspaces. Table~\ref{tab:manual:data-operations} summarizes their roles.
 
 \begin{table}[H]
 \centering
@@ -243,7 +239,7 @@ PORTAL Studio supports several forms of inspection, modification, persistence, a
 \textbf{Operation group} & \textbf{Role in the workflow} \\
 \midrule
 \textbf{Inspection} & Generated-parameter tables, rotation tables, ELA outputs, finished-task summaries, statistical-test tables, convergence plots, and box plots expose values produced during construction and evaluation. \\
-\textbf{Modification} & Reroll and seeded-reroll actions resample generated values; copy controls reuse compatible realised values; clone creates an independently editable component duplicate. \\
+\textbf{Modification} & Reroll and seeded-reroll actions resample generated values; copy controls reuse compatible realized values; clone creates an independently editable component duplicate. \\
 \textbf{Persistence} & PORTAL JSON files store concrete benchmark problems. Finished-result ZIP archives preserve task settings, run errors, convergence data, and analysis identities for later import. SQLite result bundles store the underlying measurements. \\
 \textbf{Analysis and export} & ELA feature tables can be exported to Excel; Statistical Analysis plots can be exported as PNG, PDF, or SVG; Education plots can be saved as PDF. \\
 \bottomrule
@@ -267,7 +263,7 @@ PORTAL Studio provides contextual help throughout the interface. The question-ma
 \section{Generator Workspace}
 \label{sec:manual:generator}
 
-The Generator workspace is the main authoring environment for constructing PORTAL recipes and preparing concrete instances for analysis. As shown in Figure~\ref{fig:manual:generator-workspace}, it contains three panels: the left panel defines the block/component hierarchy, the middle panel edits the selected block or component, and the right panel analyses prepared instances using ELA.
+The Generator workspace is the main authoring environment for constructing PORTAL recipes and preparing concrete instances for analysis. As shown in Figure~\ref{fig:manual:generator-workspace}, it contains three panels: the left panel defines the block/component hierarchy, the middle panel edits the selected block or component, and the right panel analyzes prepared instances using ELA.
 
 \begin{figure}[!t]
     \centering
@@ -279,7 +275,7 @@ The Generator workspace is the main authoring environment for constructing PORTA
 \subsection{Instance Layers}
 \label{ssec:manual:generator-authoring}
 
-The \emph{Instance Layers} panel represents the current recipe as a block-and-component tree. Select \emph{+ Add Block} to create a block, initially with dimension 30 and weight 1. Each block must have at least two dimensions, as specified in Part~I.
+The \emph{Instance Layers} panel represents the current recipe as a block-and-component tree. Select \emph{+ Add Block} to create a block, initially with dimension 30 and weight 1. Each block must have at least two dimensions.
 
 Select a block to edit its dimension and weight in the middle panel's \emph{Block Parameters}, then commit with \emph{Apply Changes}. Changing a populated block's dimension prompts for confirmation and regenerates all component values, including rotations and transformations, from the stored generation specifications and effective random streams. Existing coordinates are regenerated rather than simply extended. Inspect the new values and prepare a new instance after applying the change.
 
@@ -290,23 +286,23 @@ Use the plus control on a block row to open a new component editor. Configure th
 
 The \emph{Component Parameters} panel defines the selected Layer~1 component. Choose its base form, location, shape, rotation, and optional transformations, then commit the settings as described above.
 
-The \emph{Base form} selector chooses between PORTAL's two component formulations. \emph{Base Form A} corresponds to the per-direction exponent formulation (Form~1 in Part~I), while \emph{Base Form B} corresponds to the shared single-exponent formulation (Form~2).
+The \emph{Base form} selector chooses between PORTAL's two component formulations. \emph{Base Form A} corresponds to the per-direction exponent formulation (Form~1 in~\cite{portal2025framework}), while \emph{Base Form B} corresponds to the shared single-exponent formulation (Form~2).
 
-For either formulation, users can configure the component's centre, curvature, anisotropy, objective-value offset, rotation, and transformations. Each setting is briefly described below; the framework preprint~\cite{portal2025framework} gives the mathematical construction.
+For either formulation, users can configure the component's center, curvature, anisotropy, objective-value offset, rotation, and transformations. Each setting is briefly described below; the framework preprint~\cite{portal2025framework} gives the mathematical construction.
 
-The exponent \(p\) controls basin curvature and growth away from the component centre. The setting \(p=1\) gives the quadratic reference case; values below and above 1 produce subquadratic and superquadratic growth, respectively. The linear-growth reference is $p=0.5$; lower values give sublinear growth and higher values give superlinear growth.
+The exponent \(p\) controls basin curvature and growth away from the component center. The setting \(p=1\) gives the quadratic reference case; values below and above 1 produce subquadratic and superquadratic growth, respectively. The linear-growth reference is $p=0.5$; lower values give sublinear growth and higher values give superlinear growth.
 
 The anisotropy factors \(\kappa\) control directional scaling. Equal \(\kappa\) values give equal directional scaling, while a higher ratio of the largest to the smallest factor produces greater directional contrast. Even with equal anisotropy factors, unequal curvature exponents can produce different growth profiles across directions.
 
 For component \(k\), Base Form A assigns separate curvature exponents \(p^+_{k,i}\) and \(p^-_{k,i}\) to the positive and negative sides of each coordinate \(i\). Base Form B uses one exponent \(p_k\) for the entire component, while retaining directional anisotropy through \(\kappa^\pm_{k,i}\).
 
-The centre \(c\) controls the component location in the search space, while the vertical offset \(\beta\) sets its objective value at that centre. Within a multi-component block, the components compete through the lower-envelope construction. In a multi-block instance, the block-level landscapes are combined using their contribution weights.
+The center \(c\) controls the component location in the search space, while the vertical offset \(\beta\) sets its objective value at that center. Within a multi-component block, the components compete through the lower-envelope construction. In a multi-block instance, the block-level landscapes are combined using their contribution weights.
 
-Enable \emph{Neutralization} to reduce unintended scale differences when changing curvature or anisotropy. Set $r_{\mathrm{ref}}$ as the reference displacement along each coordinate and $\Delta$ as the target reference rise above the component's centre value. This calibration preserves directional differences.
+Enable \emph{Neutralization} to reduce unintended scale differences when changing curvature or anisotropy. Set $r_{\mathrm{ref}}$ as the reference displacement along each coordinate and $\Delta$ as the target reference rise above the component's center value. This calibration preserves directional differences.
 
-After changing curvature exponents, anisotropy factors, or the block dimension, apply the edits and prepare a new instance. Studio automatically recalculates the calibration factors $\rho$ when \emph{Neutralization} is enabled; otherwise, it sets them to one. The interface retains the label \emph{Neutralization} for this calibration control.
+After changing curvature exponents, anisotropy factors, or the block dimension, apply the edits and prepare a new instance. Studio automatically recalculates the calibration factors $\rho$ when \emph{Neutralization} is enabled; otherwise, it sets them to one.
 
-Rotation sets the orientation of the component's internal coordinate system through pairwise angles. Leave \emph{Enable} unchecked for \emph{No Rotation}. Otherwise, enable rotation and choose a mode from the dropdown, or tick \emph{Controlled Partial Separable} and select \emph{Configure}. All angle inputs and rotation tables use degrees. Table~\ref{tab:manual:rotation-modes} summarises the modes.
+Rotation sets the orientation of the component's internal coordinate system through pairwise angles. Leave \emph{Enable} unchecked for \emph{No Rotation}. Otherwise, enable rotation and choose a mode from the dropdown, or tick \emph{Controlled Partial Separable} and select \emph{Configure}. All angle inputs and rotation tables use degrees. Table~\ref{tab:manual:rotation-modes} summarizes the modes.
 
 \begin{table}[H]
 \centering
@@ -322,7 +318,7 @@ Rotation sets the orientation of the component's internal coordinate system thro
 \textbf{Probabilistic Coupling} & Selects each variable pair according to a user-defined probability; only selected pairs receive rotation angles. \\
 \textbf{Uniform Random Angle} & Applies one sampled angle to all variable pairs. \\
 \textbf{Fixed Angle} & Applies one user-specified angle to all variable pairs. \\
-\textbf{Chain-like Coupling} & Specifies angles only for neighbouring coordinate pairs; combining these rotations can indirectly mix non-neighbouring coordinates. \\
+\textbf{Chain-like Coupling} & Specifies angles only for neighboring coordinate pairs; combining these rotations can indirectly mix non-neighboring coordinates. \\
 \textbf{Controlled Partial Separable} & Divides variables into groups and applies rotation only within groups, leaving cross-group rotation entries zero. \\
 \bottomrule
 \end{tabular}
@@ -340,11 +336,11 @@ For \emph{Controlled Partial Separable}, the \emph{Configure} dialog (Figure~\re
 \subsubsection{Transformations}
 \label{ssec:manual:generator-transformations}
 
-Transformations add controlled ruggedness and local structure to a component. A component without transformations retains its baseline basin geometry, while transformed components can exhibit repeated oscillations, localised ruggedness, cross-coordinate interference, or radial structures.
+Transformations add controlled ruggedness and local structure to a component. A component without transformations retains its baseline basin geometry, while transformed components can exhibit repeated oscillations, localized ruggedness, cross-coordinate interference, or radial structures.
 
 PORTAL distinguishes element-wise and coupling transformations. Element-wise transformations act independently on each internal coordinate after rotation. Coupling transformations depend jointly on multiple internal coordinates and can introduce additional non-separability.
 
-Multiple transformations can be applied sequentially to the same component. Their order is part of the recipe and can affect the resulting landscape. Table~\ref{tab:manual:transformation-operators} summarises the transformation operators available for component-level ruggedness control.
+Multiple transformations can be applied sequentially to the same component. Their order is part of the recipe and can affect the resulting landscape. Table~\ref{tab:manual:transformation-operators} summarizes the transformation operators available for component-level ruggedness control.
 
 \begin{table}[H]
 \centering
@@ -357,9 +353,9 @@ Multiple transformations can be applied sequentially to the same component. Thei
 \midrule
 \textbf{Additive Periodic} & Adds regular coordinate-wise oscillations, producing repeated local structure. \\
 \textbf{Log-Sinusoidal} & Introduces scale-sensitive oscillation in logarithmic coordinate space. \\
-\textbf{Wavelet-Inspired Modulation} & Adds localised oscillations along each internal coordinate, with extent controlled by an envelope. \\
+\textbf{Wavelet-Inspired Modulation} & Adds localized oscillations along each internal coordinate, with extent controlled by an envelope. \\
 \textbf{Tensor Interference} & Introduces cross-coordinate interference and structured coupling. \\
-\textbf{Radial Polynomial-Trigonometric} & Applies radial modulation based on distance from the centre, introducing concentric structure. \\
+\textbf{Radial Polynomial-Trigonometric} & Applies radial modulation based on distance from the center, introducing concentric structure. \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -368,7 +364,7 @@ To add a transformation in Generator, choose its \emph{Type} in the \emph{Transf
 
 \emph{Repeated transformation types:} Each transformation keeps its own settings and is applied in the listed order, even when the same type is used more than once.
 
-\subsubsection{Randomisation Modes}
+\subsubsection{Randomization Modes}
 \label{ssec:manual:generator-randomisation}
 
 Most Generator parameters use a generation mode together with a range or mode-specific setting. The selected mode determines how parameter values are generated across dimensions and, where applicable, across positive and negative directions (see Section~\ref{ssec:manual:generator-separate-directions}).
@@ -376,17 +372,17 @@ Most Generator parameters use a generation mode together with a range or mode-sp
 \begin{table}[H]
 \centering
 \small
-\caption{Randomisation modes and their definitions. Available modes depend on the selected parameter.}
+\caption{Randomization modes and their definitions. Available modes depend on the selected parameter.}
 \label{tab:manual:parameter-generation-modes}
 \begin{tabular}{@{}p{0.22\linewidth}>{\raggedright\arraybackslash}p{0.68\linewidth}@{}}
 \toprule
 \textbf{Mode} & \textbf{Definition} \\
 \midrule
 \textbf{Uniform Random} & Samples each coordinate value independently and uniformly from the specified range. \\
-\textbf{With Exclusion Zone} & Samples centre coordinates outside an excluded interval placed inside the centre sampling range, choosing the lower or upper allowed interval with equal probability. \\
+\textbf{With Exclusion Zone} & Samples center coordinates outside an excluded interval placed inside the center sampling range, choosing the lower or upper allowed interval with equal probability. \\
 \textbf{Fixed Value} & Uses the user-specified exponent in every coordinate. \\
 \textbf{Fixed Gradient} & Assigns evenly spaced exponents from the minimum to the maximum in coordinate order. \\
-\textbf{Beta Distribution} & Samples values from a beta distribution mapped to the specified range. Shape parameters $\alpha,\beta>0$ give a symmetric distribution when equal; unequal values favour one end. \\
+\textbf{Beta Distribution} & Samples values from a beta distribution mapped to the specified range. Shape parameters $\alpha,\beta>0$ give a symmetric distribution when equal; unequal values favor one end. \\
 \textbf{Linear Spread (Shuffled)} & Generates evenly spaced values across the specified range and randomly permutes their coordinate assignments. \\
 \textbf{Isotropic Random} & Samples one anisotropy factor and uses it for every coordinate of the component. \\
 \textbf{Fixed Unit Scale \((\kappa=1)\)} & Sets every anisotropy factor to one. \\
@@ -411,7 +407,7 @@ Open a component's generated-parameter table using its table icon in \emph{Insta
 \item \emph{Clone} copies a component into a selected block. The clone is independently editable and is regenerated to match the target block dimension when necessary.
 \item \emph{Reroll} regenerates one parameter row using its generation mode and settings. A matched negative-side row follows a rerolled positive-side row. Rerolling a copied value (see \emph{Copy} below) removes its copy override, so it is generated independently of the source component.
 \item \emph{Seeded reroll} regenerates a parameter row using a user-specified seed. The same seed reproduces the same values when applied to a compatible parameter row with the same generation settings.
-\item \emph{Copy} takes a one-time snapshot of a parameter's current value from another component with the same dimension and base form. Transformation parameters additionally require the same transformation type at the same sequence position. Repeat \emph{Copy} to resynchronise after source edits; copied values do not update automatically.
+\item \emph{Copy} takes a one-time snapshot of a parameter's current value from another component with the same dimension and base form. Transformation parameters additionally require the same transformation type at the same sequence position. For $\pm$ parameter pairs, a single copy control copies both directions together and adopts the source's \emph{Separate $\pm$ directions} setting. Repeat \emph{Copy} to resynchronize after source edits; copied values do not update automatically.
 \end{itemize}
 
 Use Table~\ref{tab:manual:generator-parameter-actions} to choose an action. Figure~\ref{fig:manual:clone-component} shows the destination selection for a cloned component.
@@ -433,9 +429,9 @@ Use Table~\ref{tab:manual:generator-parameter-actions} to choose an action. Figu
 \textbf{What you want} & \textbf{Action} & \textbf{Result} \\
 \midrule
 Create B as a complete copy of A. & \textbf{Clone A} & Creates B with A's settings and values. Choose a destination block with the same dimension to retain the values. \\
-Generate another centre for B using B's current sampling settings. & \textbf{Reroll B's centre} & Generates another centre without asking you to enter a seed. \\
-Generate B's centre using a seed you choose. & \textbf{Seeded reroll B's centre} & Reproduces the same centre when that seed, dimension, and generation settings are reused. \\
-Give B the same centre as A, keeping B's other settings. & \textbf{Copy A's centre onto B} & Copies A's current centre. Later changes to A do not update B automatically. \\
+Generate another center for B using B's current sampling settings. & \textbf{Reroll B's center} & Generates another center without asking you to enter a seed. \\
+Generate B's center using a seed you choose. & \textbf{Seeded reroll B's center} & Reproduces the same center when that seed, dimension, and generation settings are reused. \\
+Give B the same center as A, keeping B's other settings. & \textbf{Copy A's center onto B} & Copies A's current center. Later changes to A do not update B automatically. \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -456,9 +452,9 @@ The Exploratory Landscape Analysis panel computes landscape features using \text
 
 The sample factor defaults to 1000 and accepts values from 10--10,000. Sampling uses an improved Latin-hypercube design over the instance bounds with a fixed internal seed of 42. The default initial design for $d=30$ therefore contains 30,000 points.
 
-The ten groups are meta-model, response distribution, level-set, principal components, nearest-better clustering, dispersion, information content, fitness-distance correlation, ELA convexity, and gradient. The computationally intensive convexity and gradient groups are initially unchecked; enable them for protocols that use all ten.
+The ten groups are meta-model, Y-distribution, level-set, principal components, nearest-better clustering, dispersion, information content, fitness-distance correlation, ELA convexity, and gradient. The computationally intensive convexity and gradient groups are initially unchecked; enable them for protocols that use all ten.
 
-Select \emph{Run ELA}, confirm the export prompt, and choose an Excel output file. Studio writes the feature values when processing finishes. \emph{Stop ELA} requests cancellation; a cancelled analysis saves no ELA file. Before comparing instances, check the \texttt{failed\_groups} column to identify feature groups that could not be calculated. Leave missing results as missing values; replacing them with zero would incorrectly treat them as measured results.
+Select \emph{Run ELA}, confirm the export prompt, and choose an Excel output file. Studio writes the feature values when processing finishes. \emph{Stop ELA} requests cancellation; a canceled analysis saves no ELA file. Before comparing instances, check the \texttt{failed\_groups} column to identify feature groups that could not be calculated. Leave missing results as missing values; replacing them with zero would incorrectly treat them as measured results.
 
 ELA estimates depend on sample size, design, implementation, and seed. Use consistent settings and versions across comparisons. Exports contain raw descriptors; use the separate suite runner for preprocessing, redundancy assessment, and performance-based curation. Its feature-preparation settings are described in \path{Recipe_Selection/suite_pipeline/README.md}.
 
@@ -467,9 +463,9 @@ ELA estimates depend on sample size, design, implementation, and seed. Use consi
 \section{Experiment Workspace}
 \label{sec:manual:experimental}
 
-The \emph{Experiment} workspace lets users evaluate and compare optimisation algorithms on PORTAL problems. Users can configure repeated runs, examine errors and convergence, and perform statistical comparisons.
+The \emph{Experiment} workspace lets users evaluate and compare optimization algorithms on PORTAL problems. Users can configure repeated runs, examine errors and convergence, and perform statistical comparisons.
 
-As shown in Figure~\ref{fig:manual:experimental-workspace}, the workspace is organised into \emph{Task Settings}, \emph{Pending Tasks}, \emph{Finished Tasks}, and \emph{Statistical Analysis}.
+As shown in Figure~\ref{fig:manual:experimental-workspace}, the workspace is organized into \emph{Task Settings}, \emph{Pending Tasks}, \emph{Finished Tasks}, and \emph{Statistical Analysis}.
 
 \begin{figure}[H]
     \centering
@@ -485,62 +481,62 @@ The \emph{Task Settings} panel defines an experiment task before it is added to 
 
 The \emph{Problem instance} row selects the PORTAL instance to be evaluated. Instances prepared in Generator automatically appear in this list when the Experiment workspace is opened. Use \emph{Load Instance} to load a saved PORTAL JSON file.
 
-Algorithm selection uses two linked controls. First, \emph{Source} selects the implementation group: native PORTAL solvers or an integrated third-party package. The \emph{Algorithm} row then lists the optimisers available for that source, and the \emph{Algorithm Parameters} area updates to show the parameters exposed by the selected solver.
+Algorithm selection uses two linked controls. First, \emph{Source} selects the implementation group: native PORTAL solvers or an integrated third-party package. The \emph{Algorithm} row then lists the optimizers available for that source, and the \emph{Algorithm Parameters} area updates to show the parameters exposed by the selected solver.
 
-The \emph{Run Settings} area specifies the number of repeated runs, function-evaluation budget, algorithm seed policy, and realisation mode. \emph{Number of runs} gives the number of optimiser executions requested for the task, while \emph{FE Budget} sets the maximum objective-function evaluations per run.
+The \emph{Run Settings} area specifies the number of repeated runs, function-evaluation budget, algorithm seed policy, and realization mode. \emph{Number of runs} gives the number of optimizer executions requested for the task, while \emph{FE Budget} sets the maximum objective-function evaluations per run.
 
-The \emph{seed policy} controls the optimiser's random choices across runs, such as initial candidate solutions. \emph{Random} assigns seeds automatically. \emph{Manual} uses the entered \emph{Algorithm seed} for the first run and adds one for each subsequent run; for example, entering 42 gives seeds 42, 43, 44, and so on.
+The \emph{seed policy} controls the optimizer's random choices across runs, such as initial candidate solutions. \emph{Random} assigns seeds automatically. \emph{Manual} uses the entered \emph{Algorithm seed} for the first run and adds one for each subsequent run; for example, entering 42 gives seeds 42, 43, 44, and so on.
 
 The initial run count is 31, with a range of 1--200. The FE budget initially follows $10{,}000d$, where $d$ is the selected instance dimension, within the allowed range of 100--10,000,000 evaluations. Once you edit the budget, changing the selected instance no longer updates it automatically. Choose and record settings appropriate to the study. Confirm that all requested runs completed successfully before treating a task as a complete repeated-run sample.
 
-\subsubsection{Realisation Types}
+\subsubsection{Realization Types}
 \label{sssec:manual:experimental-realisations}
 
 The \emph{Realisation} setting determines whether repeated runs use the stored problem or controlled variants of it. Type~0 keeps the problem unchanged for every run; Types~1 and~2 generate a variant for each run.
 
-Type~1 changes component locations and shifts objective values while retaining shape and interaction settings. Type~2 also rearranges existing curvature, anisotropy, and signed transformation parameter values instead of drawing new values for those parameters. Either mode can change optimisation difficulty, since moving components within fixed search bounds can affect the search even when shape settings are unchanged. Landscape measurements may also change, including in response to objective shifts. Table~\ref{tab:manual:realisation-types} summarises the three modes.
+Type~1 changes component locations and shifts objective values while retaining shape and interaction settings. Type~2 also rearranges existing curvature, anisotropy, and signed transformation parameter values instead of drawing new values for those parameters. Either mode can change optimization difficulty, since moving components within fixed search bounds can affect the search even when shape settings are unchanged. Landscape measurements may also change, including in response to objective shifts. Table~\ref{tab:manual:realisation-types} summarizes the three modes.
 
 \begin{table}[H]
 \centering
 \small
-\caption{Realisation types available in the Experiment workspace. Type~3 augmentation is provided separately by the dataset runner.}
+\caption{Realization types available in the Experiment workspace. Type~3 augmentation is provided separately by the dataset runner.}
 \label{tab:manual:realisation-types}
 \begin{tabular}{@{}p{0.18\linewidth}p{0.72\linewidth}@{}}
 \toprule
 \textbf{Type} & \textbf{Experiment meaning} \\
 \midrule
-Type~0 & Evaluates the same stored landscape in every run. Different algorithm seeds can still produce different search behaviour. \\
-Type~1 & Within each block, applies the same bounded translation to all component centres and the same shift to their objective-value offsets. Shape and interaction parameters, distances between centres, and differences between offsets are preserved within the block. \\
-Type~2 & Within each block, attempts an orthogonal move of the centre configuration, followed by a bounded translation and a common objective-value offset shift. Existing signed parameter pairs are permuted and may swap directions; existing block weights are reassigned for multi-block recipes. Neutralisation factors are recalculated. \\
+Type~0 & Evaluates the same stored landscape in every run. Different algorithm seeds can still produce different search behavior. \\
+Type~1 & Within each block, applies the same bounded translation to all component centers and the same shift to their objective-value offsets. Shape and interaction parameters, distances between centers, and differences between offsets are preserved within the block. \\
+Type~2 & For multi-block recipes, first applies a global coordinate permutation across dimensions. Within each block, attempts an orthogonal move of the center configuration, followed by a bounded translation (falling back to a bounded rigid shift if no rotation fits) and a common objective-value offset shift. Existing signed parameter pairs are permuted and may swap directions; existing block weights are reassigned for multi-block recipes. Neutralization factors are recalculated. \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-To compare algorithms on equal terms, each should face the same problem variants. Studio therefore uses fixed realisation settings so that, for the same source problem and realisation type, corresponding runs evaluate matching variants.
+To compare algorithms on equal terms, each should face the same problem variants. Studio therefore uses fixed realization settings so that, for the same source problem and realization type, corresponding runs evaluate matching variants.
 
-Once the problem, algorithm, parameters, run settings, and realisation mode are configured, select \emph{+ Add Task} to add the task to \emph{Pending Tasks}.
+Once the problem, algorithm, parameters, run settings, and realization mode are configured, select \emph{+ Add Task} to add the task to \emph{Pending Tasks}.
 
 \subsubsection{Package-Backed Algorithms}
 \label{sssec:manual:experimental-package-algorithms}
 
-PORTAL Studio supports optimisers from NiaPy~\cite{niapyjoss} and single-objective algorithms from PyMOO~\cite{blank2020pymoo}. Package-backed algorithms expose a small common set of GUI parameters, typically population size, so that they can be used consistently alongside PORTAL's native solvers. The corresponding Python package must be installed in the active environment before the algorithm can be run.
+PORTAL Studio supports optimizers from NiaPy~\cite{niapyjoss} and single-objective algorithms from PyMOO~\cite{blank2020pymoo}. Package-backed algorithms expose a small common set of GUI parameters, typically population size, so that they can be used consistently alongside PORTAL's native solvers. The corresponding Python package must be installed in the active environment before the algorithm can be run.
 
 \subsection{Pending and Finished Tasks}
 \label{ssec:manual:experimental-task-execution}
 
 Tasks created in \emph{Task Settings} appear in \emph{Pending Tasks}. Tick one or more tasks, choose \emph{Process Pool} and the number of \emph{Workers}, or \emph{Serial (1 worker)}, then select \emph{Run Selected Tasks}. Each task expands into the requested repeated runs.
 
-When a task completes, fails, or is cancelled, it moves to \emph{Finished Tasks}, which reports its summary and terminal state. Successfully completed tasks become available in Statistical Analysis. Deleting a finished task removes its row without deleting the on-disk bundle.
+When a task completes, fails, or is canceled, it moves to \emph{Finished Tasks}, which reports its summary and terminal state. Successfully completed tasks become available in Statistical Analysis. Deleting a finished task removes its row without deleting the on-disk bundle.
 
 \paragraph{Saving and reopening finished results.}
-Studio automatically saves run results under \path{results/raw_runs/batch_<timestamp>/}, relative to the folder from which Studio was launched. To keep selected finished tasks in a portable file for later analysis, tick their rows in \emph{Finished Tasks} and select \emph{Export Selected Results}. The ZIP archive preserves each task's algorithm settings, problem-source information, budget, seeds, realisation mode, status, recorded run errors, convergence checkpoints, and identities used for statistical pairing. Tasks retain their individual settings even when exported together. The archive also includes recorded run errors in \path{run_errors.csv} and convergence data in \path{convergence.csv}; both files can be opened in Excel.
+Studio automatically saves run results under \path{results/raw_runs/batch_<timestamp>/}, relative to the folder from which Studio was launched. To keep selected finished tasks in a portable file for later analysis, tick their rows in \emph{Finished Tasks} and select \emph{Export Selected Results}. The ZIP archive preserves each task's algorithm settings, problem-source information, budget, seeds, realization mode, status, recorded run errors, convergence checkpoints, and identities used for statistical pairing. Tasks retain their individual settings even when exported together. The archive also includes recorded run errors in \path{run_errors.csv} and convergence data in \path{convergence.csv}; both files can be opened in Excel.
 
 Select \emph{Import Finished Results}, then choose the exported results ZIP file. The saved tasks are restored to \emph{Finished Tasks} without rerunning the experiments. Successfully completed tasks become available in Statistical Analysis.
 
 \subsubsection{Experiment Output Measures}
 \label{sssec:manual:experimental-output-measures}
 
-In \emph{Finished Tasks}, the \emph{Error measure} selector offers the three measures summarised in Table~\ref{tab:manual:finished-task-fields}. Raw error is selected by default. For whichever measure is selected, Studio reports the \emph{mean}, \emph{median}, and \emph{standard error (SE)} across runs.
+In \emph{Finished Tasks}, the \emph{Error measure} selector offers the three measures summarized in Table~\ref{tab:manual:finished-task-fields}. Raw error is selected by default. For whichever measure is selected, Studio reports the \emph{mean}, \emph{median}, and \emph{standard error (SE)} across runs.
 
 \begin{table}[H]
 \centering
@@ -553,7 +549,7 @@ In \emph{Finished Tasks}, the \emph{Error measure} selector offers the three mea
 \midrule
 \textbf{Raw error} & The absolute difference between the best objective value found and the evaluated instance's known optimum value, as defined in equation~\eqref{eq:manual:final-error}. \\
 \textbf{Normalised error} & The raw error divided by the evaluated instance's reference scale. \\
-\textbf{Reference-scale error (\%)} & The normalised error multiplied by 100. \\
+\textbf{Reference-scale error (\%)} & The normalized error multiplied by 100. \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -565,9 +561,9 @@ E_{\mathrm{final},r}=\left|B_{r,T}-F_r^\star\right|,
 \end{equation}
 where \(B_{r,T}\) is the best objective value found by the end of the evaluation budget \(T\), and \(F_r^\star\) is the known optimum value of the instance evaluated in that run.
 
-For example, a run with raw error 6 and reference scale 120 has a normalised error of 0.05, equivalent to a reference-scale error of 5\%. Reference-scale percentages can exceed 100\%.
+For example, a run with raw error 6 and reference scale 120 has a normalized error of 0.05, equivalent to a reference-scale error of 5\%. Reference-scale percentages can exceed 100\%.
 
-Normalised and percentage measures require enabled calibration for every component and a recorded reference scale. When these requirements are not met, \emph{Finished Tasks} displays a dash for those measures; raw results remain available. For blocks $b$ with positive weights $w_b$, component offsets $\beta_{b,k}$, and declared calibration rises $\Delta_{b,k}$, the nominal scale is
+Normalized and percentage measures require enabled calibration for every component and a recorded reference scale. When these requirements are not met, \emph{Finished Tasks} displays a dash for those measures; raw results remain available. For blocks $b$ with positive weights $w_b$, component offsets $\beta_{b,k}$, and declared calibration rises $\Delta_{b,k}$, the nominal scale is
 \begin{align}
 S_{\mathrm{ref}}=\sum_b w_b\left[\max_k(\beta_{b,k}+\Delta_{b,k})-\min_k\beta_{b,k}\right].
 \end{align}
@@ -576,15 +572,15 @@ It describes declared reference levels, not the attained objective range or prob
 \subsection{Statistical Analysis}
 \label{ssec:manual:experimental-statistical-analysis}
 
-The \emph{Statistical Analysis (SA)} panel compares results from finished tasks. It provides statistical tests of final errors, convergence plots, and final-error distributions. Start by choosing the error measure and a group of compatible tasks, then select the tasks to analyse.
+The \emph{Statistical Analysis (SA)} panel compares results from finished tasks. It provides statistical tests of final errors, convergence plots, and final-error distributions. Start by choosing the error measure and a group of compatible tasks, then select the tasks to analyze.
 
 \paragraph{Choosing a measure and group.}
-Select \emph{Raw error}, \emph{Normalised error}, or \emph{Reference-scale error (\%)} from \emph{Error measure}. This selection applies to both tests and plots. Normalised and percentage measures require a valid recorded reference scale for every run; tasks without one are excluded from those measures but can remain available under Raw error.
+Select \emph{Raw error}, \emph{Normalised error}, or \emph{Reference-scale error (\%)} from \emph{Error measure}. This selection applies to both tests and plots. Normalized and percentage measures require a valid recorded reference scale for every run; tasks without one are excluded from those measures but can remain available under Raw error.
 
 The \emph{Compatible group} menu updates automatically for the selected measure. Each group contains successfully completed tasks with valid run data and matching:
 \begin{itemize}
     \item \textbf{Recorded problem identities:} corresponding runs evaluated the same source problem and concrete problem variants.
-    \item \textbf{Realisation type:} the tasks used the same realisation mode.
+    \item \textbf{Realization type:} the tasks used the same realization mode.
     \item \textbf{Evaluation budget and run count:} the tasks used the same FE budget and requested number of runs.
 \end{itemize}
 Different algorithms, algorithm parameters, and algorithm seeds are allowed within a group. For example, PSO and DE can be compared when their corresponding runs evaluate matching Type~1 variants under the same budget.
@@ -615,20 +611,20 @@ The \emph{Acceptance threshold} marks a target error as a reference line on the 
 \section{Education Workspace}
 \label{sec:manual:educational}
 
-The \textbf{Education} workspace provides an interactive two-dimensional environment for exploring PORTAL landscape construction and optimiser behaviour. Users can modify component parameters, observe their effects on the landscape, and examine how optimisers move and converge during search.
+The \emph{Education} workspace provides an interactive two-dimensional environment for exploring PORTAL landscape construction and optimizer behavior. Users can modify component parameters, observe their effects on the landscape, and examine how optimizers move and converge during search.
 
-The workspace contains two connected views: \textbf{2-D Authoring}, where components and landscapes are constructed and visualised, and \textbf{Benchmarking}, where the resulting landscapes are used for optimiser demonstrations and comparison.
+The workspace contains two connected views: \emph{2-D Authoring}, where components and landscapes are constructed and visualized, and \emph{Benchmarking}, where the resulting landscapes are used for optimizer demonstrations and comparison.
 
 \subsection{2-D Authoring View}
 \label{ssec:manual:educational-authoring}
 
-The \textbf{2-D Authoring} view (Figure~\ref{fig:manual:educational-authoring}) lets users build landscapes in two variables and inspect how component settings affect their shape. Parameters are entered directly for each coordinate, and rotation angles use degrees.
+The \emph{2-D Authoring} view (Figure~\ref{fig:manual:educational-authoring}) lets users build landscapes in two variables and inspect how component settings affect their shape. Parameters are entered directly for each coordinate, and rotation angles use degrees.
 
 \paragraph{Create and edit an instance.}
-Select \textbf{+ Add Instance}, then use the instance row's plus control to open a component editor. Enter its parameters and select \textbf{+ Add Component}. Repeat to add more components. To edit an existing component, select its row, change the settings, and select \textbf{Apply Changes}.
+Select \emph{+ Add Instance}, then use the instance row's plus control to open a component editor. Enter its parameters and select \emph{+ Add Component}. Repeat to add more components. To edit an existing component, select its row, change the settings, and select \emph{Apply Changes}.
 
 \paragraph{Inspect the landscape.}
-Select a component to view it individually, or select the instance to view the combined landscape. \textbf{Current Landscape} provides surface and contour plots; \textbf{Visualize Components} and \textbf{Visualize Instances} provide side-by-side comparisons.
+Select a component to view it individually, or select the instance to view the combined landscape. \emph{Current Landscape} provides surface and contour plots; \emph{Visualize Components} and \emph{Visualize Instances} provide side-by-side comparisons.
 
 \begin{figure}[!t]
     \centering
@@ -648,18 +644,18 @@ Use the instance row's \emph{Save this instance as JSON} icon to save the proble
 \subsection{Benchmarking View}
 \label{ssec:manual:educational-benchmarking}
 
-The \textbf{Benchmarking} view shows how an optimiser searches an authored landscape and how its error changes during the run. Select \textbf{Benchmark What You Built} to open this view; use the toolbar back arrow to return to \textbf{2-D Authoring}.
+The \emph{Benchmarking} view shows how an optimizer searches an authored landscape and how its error changes during the run. Select \emph{Benchmark What You Built} to open this view; select \emph{Back to 2-D Authoring} in the toolbar to return to \emph{2-D Authoring}.
 
-\paragraph{Run an optimiser.}
+\paragraph{Run an optimizer.}
 Select the problem instance, choose a \emph{Source} and \emph{Algorithm}, and configure the algorithm parameters. These controls work as in Experiment (Section~\ref{ssec:manual:experimental-task-settings}). Set \emph{Budget (FE)} and select \emph{Run}. The running dialog's \emph{Cancel} control requests cancellation during computation.
 
-The initial budget is 20,000 evaluations for a two-dimensional problem, with an allowed range of 10--1,000,000. Education uses algorithm seed 42. The \emph{Acceptance rate} field sets the target absolute error shown as a reference line on the convergence plot; its default is $10^{-8}$.
+The initial budget is 20,000 evaluations for a two-dimensional problem, with an allowed range of 10--1,000,000. Education uses algorithm seed 42. The \emph{Acceptance threshold} field sets the target absolute error shown as a reference line on the convergence plot; its default is $10^{-8}$.
 
 \paragraph{Compare two setups.}
-Enable \textbf{Comparison mode} to display Setup~A and Setup~B. Choose an instance, source, algorithm, and parameters for each setup, then select \emph{Run}. Both setups use the same budget and acceptance threshold. Their recorded runs are replayed together at matching evaluation counts, as illustrated in Figure~\ref{fig:manual:educational-benchmarking}. Use Experiment for comparisons over repeated runs and statistical analysis.
+Enable \emph{Comparison mode} to display Setup~A and Setup~B. Choose an instance, source, algorithm, and parameters for each setup, then select \emph{Run}. Both setups use the same budget and acceptance threshold. Their recorded runs are replayed together at matching evaluation counts, as illustrated in Figure~\ref{fig:manual:educational-benchmarking}. Use Experiment for comparisons over repeated runs and statistical analysis.
 
 \paragraph{Replay the results.}
-Playback starts automatically after computation finishes. Search positions appear over the landscape, while the convergence plot shows the best-so-far absolute error relative to the evaluated instance's known optimum. Use \emph{Play}/\emph{Pause} to control playback, \emph{Reset} to return to the start, \emph{Speed} to change the playback rate, or drag the FE slider to inspect a recorded evaluation. These controls replay the recorded run without running the optimiser again.
+Playback starts automatically after computation finishes. Search positions appear over the landscape, while the convergence plot shows the best-so-far absolute error relative to the evaluated instance's known optimum. Use \emph{Play}/\emph{Pause} to control playback, \emph{Reset} to return to the start, \emph{Speed} to change the playback rate, or drag the FE slider to inspect a recorded evaluation. These controls replay the recorded run without running the optimizer again.
 
 Surface and contour plots use a finite sampling grid, so very narrow landscape features may not be visible.
 
@@ -674,14 +670,13 @@ Surface and contour plots use a finite sampling grid, so very narrow landscape f
 \section{Adding a Solver to the GUI}
 \label{sssec:manual:experimental-solver-gui}
 
-You can add your own optimisation algorithm to Studio by creating a Python wrapper in the repository's \path{algorithms/} directory. Studio discovers these wrappers at startup and makes them available in Experiment and Education Benchmarking.
+You can add your own optimization algorithm to PORTAL Studio by placing a single Python file in the repository's \path{algorithms/} directory. Studio discovers new wrappers automatically at startup and lists them under \emph{Source = PORTAL} in both Experiment and Education Benchmarking—no Studio source files need to be modified.
 
-\paragraph{1. Create the wrapper.}
-Create a file such as \path{algorithms/MySolver.py}. Define a class that inherits from \texttt{BaseAlgorithm} and implements \texttt{run(problem)}. The \texttt{problem} object provides the dimension, search bounds, evaluation methods, and budget check.
+\paragraph{1. Create the wrapper file.}
+Create a file named \path{algorithms/MySolver.py} defining one \texttt{BaseAlgorithm} subclass with a \texttt{run(problem)} method. Replace the uniform sampling step below with your optimizer's search procedure:
 
 \begin{samepage}
-The following minimal example samples candidates uniformly within the search bounds. Replace its sampling step with your algorithm's search procedure.
-
+{\small
 \begin{verbatim}
 """MySolver -- Minimal example of a PORTAL solver wrapper."""
 
@@ -690,41 +685,53 @@ from base_algorithm import BaseAlgorithm
 
 
 class MySolver(BaseAlgorithm):
-    def __init__(self):
+    def __init__(self, pop_size: int = 30):
         super().__init__(name="MySolver")
+        self.pop_size = pop_size
 
     def run(self, problem):
+        rng = np.random.default_rng(getattr(problem, "algorithm_seed", None))
         while not problem.is_done():
-            x = np.random.uniform(
-                problem.lb, problem.ub, size=problem.d
-            )
-            value = problem.evaluate(x)
-            # Use value to update your algorithm's search state.
-
+            X = rng.uniform(problem.lb, problem.ub, size=(self.pop_size, problem.d))
+            X = np.clip(X, problem.lb, problem.ub)
+            values = problem.evaluate_batch(X)
+            # Update your algorithm state (final batch may be shorter than pop_size).
         return self._make_result(problem)
 \end{verbatim}
+}
 \end{samepage}
 
-Evaluate every candidate through \texttt{problem.evaluate(x)}, or use \texttt{problem.evaluate\_batch(X)} for batches of candidates. These methods count function evaluations and update the recorded best solution. Check \texttt{problem.is\_done()} before requesting further evaluations, and return \texttt{self.\_make\_result(problem)} when the run ends.
+Keep the following rules in mind when writing \texttt{run(problem)}:
+\begin{itemize}[leftmargin=*, itemsep=1pt, topsep=2pt]
+    \item \textbf{Problem interface:} The \texttt{problem} object provides \texttt{d} (dimension), \texttt{lb} and \texttt{ub} (bounds), \texttt{max\_fe}, \texttt{remaining\_fe()}, \texttt{is\_done()}, and either \texttt{evaluate(x)} (single point) or \texttt{evaluate\_batch(X)} (faster vectorized evaluation). Return \texttt{self.\_make\_result(problem)} when finished.
+    \item \textbf{Bounds and budget:} Candidates are not clipped automatically. Always clip or repair solutions to \texttt{[problem.lb, problem.ub]} before evaluation; out-of-bounds or non-finite (\texttt{NaN}/\texttt{Inf}) candidates consume one FE and return \texttt{+inf} without updating the recorded best solution. When the budget ends, \texttt{evaluate\_batch(X)} returns a truncated (or empty) array and \texttt{evaluate(x)} raises \texttt{RuntimeError}.
+    \item \textbf{Reproducible seeding:} Studio automatically seeds Python's \texttt{random} module and legacy \texttt{np.random} before calling \texttt{run(problem)}. If your solver uses \texttt{np.random.default\_rng} or another RNG, seed it with \texttt{getattr(problem,} \texttt{"algorithm\_seed",} \texttt{None)}.
+    \item \textbf{Imports and helper files:} Importing \texttt{BaseAlgorithm} from either \texttt{base\_algorithm} or \path{algorithms.base_algorithm} is supported. Any sibling helper \path{.py} modules placed in \path{algorithms/} (without a \texttt{BaseAlgorithm} subclass) are ignored by discovery and can be imported by bare module name.
+\end{itemize}
 
-\paragraph{2. Expose the algorithm's parameters.}
-Add configurable parameters to the class constructor, give them suitable defaults and type annotations, and store them for use in \texttt{run}. For example, a population-based solver might define:
+\paragraph{2. Expose configurable parameters.}
+Give every constructor (\texttt{\_\_init\_\_}) argument a default value and standard Python type annotation (\texttt{int}, \texttt{float}, \texttt{bool}, \texttt{str}, \texttt{Optional[T]} / \texttt{T | None}, \texttt{Literal[...]}, or \texttt{Enum}). Studio inspects \texttt{\_\_init\_\_} automatically to build the \emph{Algorithm Parameters} controls:
+\begin{itemize}[leftmargin=*, itemsep=1pt, topsep=2pt]
+    \item \textbf{Auto (\texttt{None}) defaults:} Parameters defaulting to \texttt{None} appear with an \texttt{auto} placeholder when named \texttt{pop\_size} or declared in \texttt{PARAM\_SPECS}. Leaving an \texttt{auto} field blank omits it so your solver's own \texttt{\_\_init\_\_} default runs unchanged.
+    \item \textbf{Optional GUI hints (\texttt{PARAM\_SPECS}):} To customize widget ranges, step sizes, decimals, choices, or tooltips without editing Studio code, add a class-level \texttt{PARAM\_SPECS} dictionary (your \texttt{\_\_init\_\_} defaults remain authoritative):
+\end{itemize}
 
+\begin{samepage}
+{\small
 \begin{verbatim}
-def __init__(self, pop_size: int = 30):
-    super().__init__(name="MySolver")
-    self.pop_size = pop_size
+    PARAM_SPECS = {
+        "F": {"min": 0.0, "max": 2.0, "step": 0.1, "decimals": 2,
+              "tooltip": "Differential mutation scaling factor."},
+    }
 \end{verbatim}
-
-Studio reads the constructor arguments to create the \textbf{Algorithm Parameters} controls. To specify input ranges, step sizes, tooltips, or categorical choices, add an entry under the solver's displayed name in \texttt{PARAM\_OVERRIDES} in \path{portal_studio/algorithms/solver_params.py}. Existing entries provide examples.
+}
+\end{samepage}
 
 \paragraph{3. Restart Studio and select the solver.}
-Install any dependencies required by your wrapper in the Python environment used to launch Studio, then restart Studio. Select \textbf{PORTAL} as the algorithm \textbf{Source} and choose your solver from the \textbf{Algorithm} list. By default, the displayed name comes from the wrapper's filename: \texttt{MySolver.py} appears as \textbf{MySolver}.
-
-If the solver does not appear, check that the file imports successfully and defines its own \texttt{BaseAlgorithm} subclass with a \texttt{run} method. Studio skips wrappers that fail to import.
+Install any extra packages your solver requires in the same Python environment used to launch Studio, then restart Studio. Choose \emph{Source = PORTAL} and select \emph{MySolver} from the \emph{Algorithm} list (the displayed name comes from the filename stem: \path{MySolver.py} $\rightarrow$ \emph{MySolver}). If your solver does not appear, verify that the file imports cleanly without errors and defines a single \texttt{BaseAlgorithm} subclass implementing \texttt{run(problem)}.
 
 \paragraph{4. Check the integration.}
-Start with a small evaluation budget and confirm that the solver runs, respects the budget, and produces results and a convergence plot. Then check that changing its GUI parameters affects the settings used by the algorithm. The existing wrappers in \path{algorithms/} provide examples of complete solver implementations.
+Run a quick test with a small FE budget to confirm that your solver respects the budget, updates its parameters when edited in the GUI, and produces valid convergence results. Existing implementations in \path{algorithms/} (such as \path{DE.py}, \path{PSO.py}, and \path{PatternSearch.py}) serve as complete reference examples.
 
 \clearpage
 \bibliography{manual_references}

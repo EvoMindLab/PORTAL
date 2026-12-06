@@ -1,12 +1,18 @@
 """Top-level main window: a QTabWidget hosting the three studio tabs."""
 from __future__ import annotations
 
+import os
+from pathlib import Path
+import tempfile
+
 from PySide6 import QtCore
+from PySide6.QtCore import QSettings, QStandardPaths
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
     QLabel,
     QMainWindow,
+    QMessageBox,
     QSizePolicy,
     QTabWidget,
     QToolBar,
@@ -97,10 +103,97 @@ class PortalStudioMainWindow(QMainWindow):
         self._sync_benchmark_back_button()
         self._tour_overlay = None
         self._tour_started_this_session = False
-        self._tour_auto_start_enabled = app.platformName().lower() != "offscreen"
+        self._settings = self._open_settings()
+        tour_seen = self._is_guided_tour_seen()
+        self._tour_auto_start_enabled = (
+            app.platformName().lower() != "offscreen" and not tour_seen
+        )
+        self._tour_timer = QtCore.QTimer(self)
+        self._tour_timer.setSingleShot(True)
+        self._tour_timer.timeout.connect(self.start_guided_tour)
+
+    @staticmethod
+    def _open_settings() -> QSettings:
+        override = os.environ.get("PORTAL_STUDIO_SETTINGS_PATH", "").strip()
+        if override:
+            target = Path(override)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            return QSettings(str(target), QSettings.Format.IniFormat)
+        base = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.AppConfigLocation
+        )
+        candidates: list[Path] = []
+        if base:
+            candidates.append(Path(base) / "PORTALStudio" / "settings.ini")
+        candidates.append(Path(tempfile.gettempdir()) / "portal_studio_settings.ini")
+        for candidate in candidates:
+            try:
+                candidate.parent.mkdir(parents=True, exist_ok=True)
+                settings = QSettings(str(candidate), QSettings.Format.IniFormat)
+                settings.sync()
+                if settings.status() == QSettings.Status.NoError:
+                    return settings
+            except OSError:
+                continue
+        return QSettings("EvoMindLab", "PORTALStudio")
+
+    def _is_guided_tour_seen(self) -> bool:
+        val = self._settings.value("onboarding/guided_tour_seen", False)
+        if isinstance(val, bool):
+            return val
+        return str(val).strip().lower() in ("true", "1", "yes")
+
+    def _mark_guided_tour_seen(self) -> None:
+        self._settings.setValue("onboarding/guided_tour_seen", True)
+        self._settings.sync()
+
+    def _unsaved_or_active_work_reasons(self) -> list[str]:
+        reasons: list[str] = []
+        if getattr(self.generator_tab.ela_panel, "_thread", None) is not None:
+            reasons.append("An ELA computation is currently running.")
+        if getattr(self.education_tab, "_run_thread", None) is not None:
+            reasons.append("An Education benchmarking run is currently active.")
+        if hasattr(self, "experimentation_tab"):
+            reg = self.experimentation_tab.registry
+            running = [t for t in reg.all_tasks() if t.status == "running"]
+            pending = reg.pending()
+            if running:
+                reasons.append(f"{len(running)} Experiment task(s) are currently running.")
+            if pending:
+                reasons.append(f"{len(pending)} pending Experiment task(s) have not been run.")
+            if getattr(self.experimentation_tab.completed_panel, "_has_unexported_results", False):
+                reasons.append("Completed Experiment results have not been exported.")
+        if (getattr(self.generator_tab, "_has_unsaved_changes", False)
+                and bool(self.generator_tab.inventory.blocks)):
+            reasons.append("Generator blocks/components have not been saved to JSON.")
+        if (getattr(self.builder_tab, "_has_unsaved_changes", False)
+                and any(b.components for b in self.inventory.staged_blocks)):
+            reasons.append("Education 2-D Authoring instances have unsaved changes.")
+        return reasons
 
     def closeEvent(self, event) -> None:                 # noqa: N802
-        """Drain background work before destroying its GUI owners."""
+        """Confirm unsaved/active work, then drain background jobs before closing."""
+        app = QApplication.instance()
+        is_offscreen = app is not None and app.platformName().lower() == "offscreen"
+        if not is_offscreen and not getattr(self, "_skip_close_prompt", False):
+            reasons = self._unsaved_or_active_work_reasons()
+            if reasons:
+                bullet_list = "\n".join(f"• {r}" for r in reasons)
+                reply = QMessageBox.question(
+                    self,
+                    "Close PORTAL Studio",
+                    f"You have unsaved or active work:\n\n{bullet_list}\n\n"
+                    "Close PORTAL Studio anyway?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    event.ignore()
+                    return
+        self._tour_timer.stop()
+        if self._tour_overlay is not None:
+            self._tour_overlay.close()
+            self._tour_overlay = None
         self.generator_tab.ela_panel.shutdown()
         self.education_tab.shutdown()
         if hasattr(self, "experimentation_tab"):
@@ -111,7 +204,7 @@ class PortalStudioMainWindow(QMainWindow):
         super().showEvent(event)
         if self._tour_auto_start_enabled and not self._tour_started_this_session:
             self._tour_started_this_session = True
-            QtCore.QTimer.singleShot(500, self.start_guided_tour)
+            self._tour_timer.start(500)
 
     def guided_tour_steps(self) -> list:
         from portal_studio.gui.tour.guided_tour import TourStep
@@ -222,9 +315,13 @@ class PortalStudioMainWindow(QMainWindow):
         if self._tour_overlay is not None:
             self._tour_overlay.close()
         overlay = GuidedTourOverlay(self, self.guided_tour_steps())
-        overlay.finished.connect(lambda: setattr(self, "_tour_overlay", None))
+        overlay.finished.connect(self._on_guided_tour_finished)
         self._tour_overlay = overlay
         overlay.start()
+
+    def _on_guided_tour_finished(self) -> None:
+        self._tour_overlay = None
+        self._mark_guided_tour_seen()
 
     def _maybe_refresh_education(self, *_args) -> None:
         if (self.tabs.currentWidget() is self.education_subtabs

@@ -1,6 +1,7 @@
 """Statistical analysis of completed tasks grouped by verified run identities."""
 from __future__ import annotations
 
+import math
 import sqlite3
 
 from PySide6.QtCore import (
@@ -159,6 +160,8 @@ class _SaTableViewModel(QAbstractTableModel):
             return None
         if role == Qt.ItemDataRole.DisplayRole:
             return self._table.rows[index.row()][index.column()]
+        if role == Qt.ItemDataRole.ToolTipRole:
+            return str(self._table.rows[index.row()][index.column()])
         if role == Qt.ItemDataRole.TextAlignmentRole:
             return Qt.AlignmentFlag.AlignCenter
         if role == Qt.ItemDataRole.BackgroundRole:
@@ -176,9 +179,12 @@ class _SaResultDialog(QDialog):
     def __init__(self, result: SaResult,
                  parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setWindowTitle("Statistical test data")
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         self.setModal(True)
-        self.resize(720, 420)
+        self.setMinimumSize(640, 340)
+        self.resize(940, 480)
         self.table_views: list[QTableView] = []
 
         layout = QVBoxLayout(self)
@@ -200,6 +206,8 @@ class _SaResultDialog(QDialog):
                 continue
             tv = QTableView()
             tv.setModel(_SaTableViewModel(table, tv))
+            tv.setWordWrap(False)
+            tv.setTextElideMode(Qt.TextElideMode.ElideRight)
             tv.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
             tv.verticalHeader().setVisible(False)
             tv.horizontalHeader().setSectionResizeMode(
@@ -270,6 +278,8 @@ class SaPanel(QFrame):
         self.model = _SaTasksModel(registry, self)
         self.table = QTableView()
         self.table.setModel(self.model)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -279,8 +289,8 @@ class SaPanel(QFrame):
         h.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         outer.addWidget(self.table, stretch=1)
 
-        # Grid keeps the method/threshold row's two halves aligned with the
-        # two button columns below it (same column boundary throughout).
+        # Stacked full-width method and threshold rows so neither combo label
+        # nor scientific-notation threshold truncates on narrower columns.
         self.controls_grid = QGridLayout()
         controls_grid = self.controls_grid
         controls_grid.setHorizontalSpacing(8)
@@ -300,43 +310,58 @@ class SaPanel(QFrame):
                 label,
                 Qt.ItemDataRole.ToolTipRole,
             )
+        fm_m = self.method_combo.fontMetrics()
+        max_mw = max((fm_m.horizontalAdvance(lbl) for _, lbl in _METHOD_CHOICES), default=140)
+        self.method_combo.view().setMinimumWidth(max_mw + 40)
         self._sync_method_tooltip()
         self.method_combo.currentIndexChanged.connect(self._sync_method_tooltip)
         self.method_combo.currentIndexChanged.connect(self._clear_sa_result)
         self.method_row.addWidget(self.method_combo, stretch=1)
-        controls_grid.addLayout(self.method_row, 0, 0)
+        controls_grid.addLayout(self.method_row, 0, 0, 1, 2)
 
         self.threshold_row = QHBoxLayout()
         self.threshold_row.setSpacing(8)
         self.acceptance_label = QLabel("Acceptance threshold:")
         self.threshold_row.addWidget(self.acceptance_label)
         self.acceptance_edit = QLineEdit(repr(_DEFAULT_ACCEPTANCE))
+        self.acceptance_edit.setPlaceholderText("e.g. 1e-8 (blank = none)")
         self.acceptance_edit.setToolTip(
-            "Error below this value counts as 'solved' (drawn as a dashed line on trend plots).")
-        self.acceptance_edit.setMaximumWidth(90)
+            "Positive finite error threshold (drawn as a dashed line on trend plots). Leave blank to omit.")
+        self.acceptance_edit.setMinimumWidth(96)
         self.threshold_row.addWidget(self.acceptance_edit, stretch=1)
-        controls_grid.addLayout(self.threshold_row, 0, 1)
+        controls_grid.addLayout(self.threshold_row, 1, 0, 1, 2)
 
         self.run_btn = QPushButton("📊 Run Statistical Test")
         self.run_btn.setMinimumHeight(32)
+        self.run_btn.setStyleSheet("QPushButton { padding: 6px 6px; font-size: 9.5pt; }")
         self.run_btn.clicked.connect(self._on_run_clicked)
-        controls_grid.addWidget(self.run_btn, 1, 0)
+        controls_grid.addWidget(self.run_btn, 2, 0)
 
         self.result_data_btn = QPushButton("Statistical Test Data")
         self.result_data_btn.setMinimumHeight(32)
+        self.result_data_btn.setStyleSheet("QPushButton { padding: 6px 6px; font-size: 9.5pt; }")
         self.result_data_btn.setEnabled(False)
         self.result_data_btn.clicked.connect(self._on_result_data_clicked)
-        controls_grid.addWidget(self.result_data_btn, 1, 1)
+        controls_grid.addWidget(self.result_data_btn, 2, 1)
 
         self.trend_btn = QPushButton("📈 Trend Plots")
         self.trend_btn.clicked.connect(self._on_trend_clicked)
-        controls_grid.addWidget(self.trend_btn, 2, 0)
+        controls_grid.addWidget(self.trend_btn, 3, 0)
 
         self.box_btn = QPushButton("📦 Box Plots")
         self.box_btn.clicked.connect(self._on_box_clicked)
-        controls_grid.addWidget(self.box_btn, 2, 1)
+        controls_grid.addWidget(self.box_btn, 3, 1)
 
         outer.addLayout(controls_grid)
+
+        self.sa_status_label = QLabel("")
+        self.sa_status_label.setWordWrap(True)
+        self.sa_status_label.setStyleSheet(
+            "color: #065f46; background: #ecfdf5; border: 1px solid #10b981;"
+            " border-radius: 6px; padding: 6px 8px; font-size: 9pt;"
+        )
+        self.sa_status_label.setVisible(False)
+        outer.addWidget(self.sa_status_label)
 
         # Inline result-table region.
         self._results_container = QVBoxLayout()
@@ -368,6 +393,9 @@ class SaPanel(QFrame):
         self._latest = None
         if hasattr(self, "result_data_btn"):
             self.result_data_btn.setEnabled(False)
+        if hasattr(self, "sa_status_label"):
+            self.sa_status_label.setText("")
+            self.sa_status_label.setVisible(False)
         while hasattr(self, "_results_container") and self._results_container.count():
             item = self._results_container.takeAt(0)
             widget = item.widget()
@@ -490,8 +518,37 @@ class SaPanel(QFrame):
         except Exception as exc:                                  # noqa: BLE001
             QMessageBox.critical(self, "Run Statistical Test", str(exc))
             return
+        if not result.tables:
+            self._latest = None
+            self.result_data_btn.setEnabled(False)
+            QMessageBox.information(
+                self, "Run Statistical Test",
+                result.message or "No statistical test tables could be computed for the selected tasks.")
+            return
         self._latest = result
         self.result_data_btn.setEnabled(True)
+        method_label = self.method_combo.currentText()
+        summary_parts: list[str] = []
+        if result.tables:
+            first = result.tables[0]
+            if first.rows:
+                row0 = first.rows[0]
+                if len(first.columns) >= 2:
+                    summary_parts.append(
+                        ", ".join(
+                            f"{col}={val}"
+                            for col, val in zip(first.columns, row0)
+                            if str(val).strip()
+                        )
+                    )
+        if result.message:
+            summary_parts.append(result.message)
+        detail = f" ({'; '.join(summary_parts)})" if summary_parts else ""
+        self.sa_status_label.setText(
+            f"✓ {method_label} finished{detail}. "
+            "Click 'Statistical Test Data' to view full tables."
+        )
+        self.sa_status_label.setVisible(True)
 
     def _on_result_data_clicked(self) -> None:
         if self._latest is None:
@@ -501,12 +558,29 @@ class SaPanel(QFrame):
             return
         _SaResultDialog(self._latest, self).exec()
 
-    def _acceptance_threshold(self) -> float | None:
+    def _parse_acceptance_threshold(self) -> tuple[float | None, str | None]:
+        raw = self.acceptance_edit.text().strip()
+        if not raw:
+            return None, None
         try:
-            v = float(self.acceptance_edit.text().strip())
-            return v if v > 0 else None
+            v = float(raw)
         except ValueError:
-            return None
+            return None, (
+                f"Invalid acceptance threshold: {raw!r}.\n\n"
+                "Enter a positive finite number (for example 1e-8 or 0.01), "
+                "or leave the field blank to omit the reference line."
+            )
+        if not math.isfinite(v) or v <= 0:
+            return None, (
+                f"Invalid acceptance threshold: {raw!r}.\n\n"
+                "Acceptance threshold must be strictly greater than zero and finite "
+                "(for example 1e-8 or 0.01), or left blank."
+            )
+        return v, None
+
+    def _acceptance_threshold(self) -> float | None:
+        val, _err = self._parse_acceptance_threshold()
+        return val
 
     def _on_trend_clicked(self) -> None:
         selection = self._build_selection()
@@ -515,12 +589,21 @@ class SaPanel(QFrame):
                 self, "Trend Plots",
                 "Tick at least 1 SA task before rendering a plot.")
             return
+        threshold, threshold_err = self._parse_acceptance_threshold()
+        if threshold_err is not None:
+            QMessageBox.warning(self, "Invalid Acceptance Threshold", threshold_err)
+            return
         metric = self.metric_combo.currentData()
+        label_mode = (
+            "algorithmLabel"
+            if len({s.algorithm for s in selection}) < len(selection)
+            else "algorithm"
+        )
         try:
             series = load_trend_series_from_selection(
                 selection, metric='best_so_far' if metric == 'final_error' else metric,
-                legend_label_mode="algorithm")
-        except ValueError as exc:
+                legend_label_mode=label_mode)
+        except (ValueError, OSError, sqlite3.Error) as exc:
             QMessageBox.information(self, 'Trend Plots', str(exc))
             return
         if not series:
@@ -529,7 +612,7 @@ class SaPanel(QFrame):
                 "No trend data found on disk for the selected tasks.")
             return
         fig = render_trend(series, metric=metric,
-                           acceptance_threshold=self._acceptance_threshold())
+                           acceptance_threshold=threshold)
         dlg = PlotDialog(fig, title=f"Trend — {metric}", parent=self)
         dlg.exec()
 
@@ -541,10 +624,15 @@ class SaPanel(QFrame):
                 "Tick at least 1 SA task before rendering a plot.")
             return
         metric = self.metric_combo.currentData()
+        label_mode = (
+            "algorithmLabel"
+            if len({s.algorithm for s in selection}) < len(selection)
+            else "algorithm"
+        )
         try:
             series = load_boxplot_series_from_selection(
-                selection, metric=metric, legend_label_mode="algorithm")
-        except ValueError as exc:
+                selection, metric=metric, legend_label_mode=label_mode)
+        except (ValueError, OSError, sqlite3.Error) as exc:
             QMessageBox.information(self, 'Box Plots', str(exc))
             return
         if not series:
@@ -559,14 +647,24 @@ class SaPanel(QFrame):
     # ───────────────────────── internals ───────────────────────────
 
     def _build_selection(self) -> list[SelectionItem]:
+        tasks = [
+            t for t in self._selected_tasks()
+            if t.output_dir and t.runset_uid
+        ]
+        algo_counts: dict[str, int] = {}
+        for t in tasks:
+            algo_counts[t.algorithm] = algo_counts.get(t.algorithm, 0) + 1
         out: list[SelectionItem] = []
-        for task in self._selected_tasks():
-            if not (task.output_dir and task.runset_uid):
-                continue
+        for task in tasks:
+            concise_label = (
+                task.algorithm
+                if algo_counts.get(task.algorithm, 0) == 1
+                else f"{task.algorithm} ({task.task_id})"
+            )
             out.append(SelectionItem(
                 bundle_path=task.output_dir,
                 runset_uid=task.runset_uid,
-                label=f"{task.label}::{task.algorithm}",
+                label=concise_label,
                 algorithm=task.algorithm,
                 task_label=task.label,
             ))

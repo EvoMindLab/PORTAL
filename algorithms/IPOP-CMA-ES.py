@@ -109,7 +109,8 @@ class IPOP_CMA_ES(BaseAlgorithm):
                 mean           = x0,
                 sigma          = sigma0,
                 population_size = lam,   # None → library default on first run
-                bounds         = None,   # unconstrained; PORTAL handles bounds
+                bounds         = None,   # candidates clipped to [lb, ub] below
+                seed           = int(np.random.randint(1, 2**31 - 1)),
             )
 
             # Track λ after first run (cmaes may resolve None to its default)
@@ -122,7 +123,7 @@ class IPOP_CMA_ES(BaseAlgorithm):
                 for _ in range(es.population_size):
                     if problem.is_done():
                         break
-                    x = es.ask()
+                    x = np.clip(es.ask(), lb, ub)
                     f = problem.evaluate(x)
                     solutions.append((x, f))
 

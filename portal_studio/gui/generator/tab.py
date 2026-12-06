@@ -9,6 +9,7 @@ benchmarking is handled separately by the Experiment workspace.
 from __future__ import annotations
 
 import logging
+import math
 import os
 from html import escape
 from typing import List, Optional
@@ -68,7 +69,7 @@ _ROLE = QtCore.Qt.ItemDataRole.UserRole
 _LABEL_W = 64          # compact leading-label column; math notation is short
 # Left-panel base minimum width — fits the narrowest common state (all rows
 # in their minimum mode). _recompute_panel_min_width() raises this as needed.
-_PANEL_BASE_MIN = 430
+_PANEL_BASE_MIN = 340
 _DROPDOWN_W = 180      # uniform combo width across all parameter / mode menus
                        # so vector, baseline, rotation, and transform menus
                        # line up vertically.
@@ -220,6 +221,7 @@ class GeneratorTab(QWidget):
         self._new_component_block: Optional[ExpBlock] = None
         # Index of the composite whose blocks are currently shown in the tree.
         self._active_composite_idx: Optional[int] = None
+        self._has_unsaved_changes: bool = False
         # Transform row selected for the select -> tweak -> Apply Changes flow.
         self._transform_apply_target: Optional[int] = None
         # Cache engine-provided transform defaults once per tab so the GUI
@@ -466,6 +468,7 @@ class GeneratorTab(QWidget):
             self._sync_pending_transform_coupled_state()
         self._recompute_panel_min_width()
         self._refresh_component_body_height()
+        self._recompute_panel_min_width()
 
     def _sync_pending_transform_coupled_state(self) -> None:
         """Keep staged transform pair state in step with the visible editor."""
@@ -952,6 +955,11 @@ class GeneratorTab(QWidget):
         self.block_dim_input.setButtonSymbols(_NO_BUTTONS)
         self.block_dim_input.setRange(1, 1000)
         self.block_dim_input.setMaximumWidth(_SPIN_W)
+        self._block_dim_raw_text: Optional[str] = None
+        self.block_dim_input.lineEdit().textEdited.connect(
+            lambda txt: setattr(self, "_block_dim_raw_text", txt))
+        self.block_dim_input.valueChanged.connect(
+            lambda _v: setattr(self, "_block_dim_raw_text", None))
         dim_row.addWidget(self.block_dim_input)
         dim_row.addWidget(self._parameter_help_button("block_dim"))
         dim_row.addWidget(QLabel("Weight:"))
@@ -960,6 +968,11 @@ class GeneratorTab(QWidget):
         self.block_weight_input.setRange(0.001, 1e6)
         self.block_weight_input.setDecimals(3)
         self.block_weight_input.setMaximumWidth(_SPIN_W)
+        self._block_weight_raw_text: Optional[str] = None
+        self.block_weight_input.lineEdit().textEdited.connect(
+            lambda txt: setattr(self, "_block_weight_raw_text", txt))
+        self.block_weight_input.valueChanged.connect(
+            lambda _v: setattr(self, "_block_weight_raw_text", None))
         dim_row.addWidget(self.block_weight_input)
         dim_row.addWidget(self._parameter_help_button("block_weight"))
         dim_row.addStretch(1)
@@ -1281,7 +1294,15 @@ class GeneratorTab(QWidget):
             )
         self.transform_combo.currentText = self._current_transform_name
         self.transform_combo.setCurrentText = self._set_current_transform_name
-        self.transform_combo.setFixedWidth(_DROPDOWN_W)
+        self.transform_combo.setMinimumWidth(_DROPDOWN_W)
+        fm_tf = self.transform_combo.fontMetrics()
+        max_tf_w = max(
+            (fm_tf.horizontalAdvance(self.transform_combo.itemText(i))
+             for i in range(self.transform_combo.count())),
+            default=_DROPDOWN_W,
+        )
+        self.transform_combo.setFixedWidth(max(_DROPDOWN_W, min(250, max_tf_w + 32)))
+        self.transform_combo.view().setMinimumWidth(max(_DROPDOWN_W, max_tf_w + 42))
         self._sync_transform_combo_tooltip()
         self.transform_combo.currentIndexChanged.connect(
             self._sync_transform_combo_tooltip)
@@ -1343,6 +1364,7 @@ class GeneratorTab(QWidget):
         component_actions.addWidget(self.apply_changes_btn)
         self.component_actions_layout = component_actions
         self._refresh_component_body_height()
+        self._recompute_panel_min_width()
         # Wrap the tall parameter column in a vertical scroll area so a short
         # window scrolls the cards instead of compressing them — without this
         # the section cards (which carry hard minimum heights) collide with the
@@ -1448,6 +1470,7 @@ class GeneratorTab(QWidget):
         """Wrapper: baseline change toggles p_+/p_-/p_single, then resize."""
         self._on_baseline_changed(text)
         self._refresh_component_body_height()
+        self._recompute_panel_min_width()
         self._recompute_panel_min_width()
 
     def _on_baseline_changed(self, text: str) -> None:
@@ -1621,28 +1644,37 @@ class GeneratorTab(QWidget):
             getattr(component, "param_copies", None) or {},
             getattr(component, "param_seed_overrides", None) or {})
 
-    def _generate_component_vectors(self, d: int, rng_for, baseline: str) -> dict:
-        """Sample c and the κ / p ± pairs, honouring each pair's coupled state.
+    def _generate_component_vectors(
+            self, d: int, rng_for, baseline: str,
+            param_copies: Optional[dict] = None) -> dict:
+        """Sample c and the κ / p ± pairs, honouring each pair's coupled state
+        and any active copy overrides.
 
         A coupled pair (the default) draws the ``+`` vector once and copies it
         to ``−`` — the paper's matched ± case (κ⁺=κ⁻). An independent pair
         draws each direction separately.
         """
-        generated = {"c": self._sample_vector_from_spec(
-            "c", self._vector_spec_from_row("c"), d, rng_for("c"))}
-        self._sample_component_pair(generated, "kappa", d, rng_for)
+        copies = param_copies or {}
+        c_spec = (copies.get("c") or {}).get("spec") or self._vector_spec_from_row("c")
+        generated = {"c": self._sample_vector_from_spec("c", c_spec, d, rng_for("c"))}
+        self._sample_component_pair(generated, "kappa", d, rng_for, copies)
         if baseline != "B":
-            self._sample_component_pair(generated, "p", d, rng_for)
+            self._sample_component_pair(generated, "p", d, rng_for, copies)
         return generated
 
-    def _sample_component_pair(self, generated: dict, base: str, d: int, rng_for) -> None:
+    def _sample_component_pair(
+            self, generated: dict, base: str, d: int, rng_for,
+            param_copies: Optional[dict] = None) -> None:
+        copies = param_copies or {}
         plus, minus = f"{base}_plus", f"{base}_minus"
-        plus_spec = self._vector_spec_from_row(plus)
+        own_plus_spec = self._vector_spec_from_row(plus)
+        plus_spec = (copies.get(plus) or {}).get("spec") or own_plus_spec
         generated[plus] = self._sample_vector_from_spec(plus, plus_spec, d, rng_for(plus))
         if self._pair_coupled.get(base, True):
             generated[minus] = generated[plus].copy()
         else:
-            generated[minus] = self._sample_vector_from_spec(minus, plus_spec, d, rng_for(minus))
+            minus_spec = (copies.get(minus) or {}).get("spec") or own_plus_spec
+            generated[minus] = self._sample_vector_from_spec(minus, minus_spec, d, rng_for(minus))
 
     def _copy_candidates(self, component, key: str) -> list:
         """Other components a parameter ``key`` can be copied from: same block
@@ -1700,9 +1732,11 @@ class GeneratorTab(QWidget):
         return f"component{bnum}_{len(block.components) + 1}"
 
     def _reindex_component_labels(self) -> None:
-        """Renumber every component label to ``component<block#>_<comp#>`` so
-        deletions never leave gaps or duplicate numbers."""
+        """Renumber every block and component label to ``block_<block#>`` and
+        ``component<block#>_<comp#>`` so deletions never leave gaps or duplicate
+        numbers."""
         for bi, block in enumerate(self.inventory.blocks):
+            block.label = f"block_{bi + 1}"
             for ci, comp in enumerate(block.components):
                 comp.label = f"component{bi + 1}_{ci + 1}"
 
@@ -1749,19 +1783,21 @@ class GeneratorTab(QWidget):
                 self._centered_table_item(
                     self._vector_value_at(generated, key, dim_idx)))
 
-    def _make_action_column_toggles(self):
+    def _make_action_column_toggles(self, initial_states=None):
         holder = QWidget()
         row = QHBoxLayout(holder)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(10)
+        states = initial_states or {"reroll": True, "seed": False, "share": False}
         checks = {
             "reroll": QCheckBox("Reroll"),
             "seed": QCheckBox("Seeded reroll"),
             "share": QCheckBox("Copy"),
         }
-        checks["reroll"].setChecked(True)
-        checks["seed"].setChecked(False)
-        checks["share"].setChecked(False)
+        checks["reroll"].setChecked(bool(states.get("reroll", True)))
+        checks["seed"].setChecked(bool(states.get("seed", False)))
+        checks["share"].setChecked(bool(states.get("share", False)))
+        holder._action_checks = checks
         for cb in checks.values():
             row.addWidget(cb)
         row.addStretch(1)
@@ -1817,7 +1853,11 @@ class GeneratorTab(QWidget):
                     _refresh(mkey)
 
         def _do_reroll():
-            self._reroll_param(component, key)
+            try:
+                self._reroll_param(component, key)
+            except ValueError as exc:
+                QMessageBox.critical(self, "Reroll parameter", str(exc))
+                return
             _refresh_after_change()
             if on_changed is not None:
                 on_changed()
@@ -1852,7 +1892,11 @@ class GeneratorTab(QWidget):
             seed, ok = QInputDialog.getInt(
                 self, "Reroll with seed", "Seed:", current, 0, 1_000_000, 1)
             if ok:
-                self._set_param_seed_override(component, key, seed)
+                try:
+                    self._set_param_seed_override(component, key, seed)
+                except ValueError as exc:
+                    QMessageBox.critical(self, "Reroll with seed", str(exc))
+                    return
                 _refresh_after_change()
                 if on_changed is not None:
                     on_changed()
@@ -2042,6 +2086,9 @@ class GeneratorTab(QWidget):
         component's parameter to match the source exactly."""
         if getattr(component, "param_copies", None) is None:
             component.param_copies = {}
+        # Clear any prior manual seed override so a later reroll returns to
+        # the component's own seed rather than resurrecting a stale override.
+        (getattr(component, "param_seed_overrides", None) or {}).pop(key, None)
         stream = self._stream_descriptor_for(source, key)
         component.param_copies[key] = {
             "from": source.label, "seed": int(stream["seed"]),
@@ -2081,14 +2128,31 @@ class GeneratorTab(QWidget):
             t_coupled[base] = src_coupled
         if src_coupled:
             (getattr(component, "param_copies", None) or {}).pop(minus, None)
+            (getattr(component, "param_seed_overrides", None) or {}).pop(minus, None)
+            (getattr(component, "reroll_counters", None) or {}).pop(minus, None)
             self._copy_param_from(component, plus, source)   # regenerate + and mirror −
         else:
             self._copy_param_from(component, plus, source)
             self._copy_param_from(component, minus, source)
+        # Keep the main editor's "Separate ± directions" checkbox in sync if
+        # this component is currently selected for Apply Changes.
+        if (before != src_coupled
+                and self._component_apply_target is not None
+                and self._component_apply_target[1] is component):
+            if transform_index is None and base in self._pairs:
+                self._pairs[base]["checkbox"].setChecked(not src_coupled)
+            elif (transform_index is not None
+                  and 0 <= transform_index < len(self._pending_transforms)):
+                self._pending_transforms[transform_index] = dict(
+                    self._pending_transforms[transform_index])
+                pending_coupled = dict(
+                    self._pending_transforms[transform_index].get("coupled", {}) or {})
+                pending_coupled[base] = src_coupled
+                self._pending_transforms[transform_index]["coupled"] = pending_coupled
         return before != src_coupled
 
     def _make_copy_button(self, component, key, table, row_of, d, value_col,
-                          tint=None, row_key=None):
+                          tint=None, row_key=None, on_changed=None):
         """An icon button that shares ``key``'s value from a chosen component."""
         from portal_studio.gui.common.icons import make_clone_icon
         btn = QPushButton()
@@ -2099,11 +2163,14 @@ class GeneratorTab(QWidget):
         btn.setAccessibleName(btn.toolTip())
         btn.setAccessibleDescription(btn.toolTip())
         btn.clicked.connect(
-            lambda: self._do_copy(component, key, table, row_of, d, value_col, row_key))
+            lambda: self._do_copy(
+                component, key, table, row_of, d, value_col,
+                row_key=row_key, tint=tint, on_changed=on_changed))
         return btn
 
     def _make_share_pair_button(self, component, base, table, row_of, d, value_col,
-                                tint=None, dialog=None, transform_index=None):
+                                tint=None, dialog=None, transform_index=None,
+                                on_changed=None):
         """An icon button that shares a whole ± pair (direction + values)."""
         from portal_studio.gui.common.icons import make_clone_icon
         btn = QPushButton()
@@ -2114,12 +2181,14 @@ class GeneratorTab(QWidget):
         btn.setAccessibleName(btn.toolTip())
         btn.setAccessibleDescription(btn.toolTip())
         btn.clicked.connect(
-            lambda: self._do_share_pair(component, base, table, row_of, d,
-                                        value_col, dialog, transform_index))
+            lambda: self._do_share_pair(
+                component, base, table, row_of, d, value_col,
+                dialog, transform_index=transform_index,
+                tint=tint, on_changed=on_changed))
         return btn
 
     def _do_share_pair(self, component, base, table, row_of, d, value_col,
-                       dialog, transform_index=None):
+                       dialog, transform_index=None, tint=None, on_changed=None):
         plus_key = (f"{base}_plus" if transform_index is None
                     else f"tf{transform_index}:{base}_plus")
         candidates = self._copy_candidates(component, plus_key)
@@ -2132,17 +2201,28 @@ class GeneratorTab(QWidget):
         source = self._pick_copy_source(component, plus_key, candidates)
         if source is None:
             return
-        changed = self._share_pair_from(component, base, source, transform_index)
+        try:
+            changed = self._share_pair_from(component, base, source, transform_index)
+        except ValueError as exc:
+            QMessageBox.critical(self, "Copy parameter", str(exc))
+            return
+        if on_changed is not None:
+            on_changed()
         if changed and dialog is not None:
             self._rebuild_parameters_body(dialog)
             return
+        ncols = value_col + d
         plus_row, minus_row = f"{base}_plus", f"{base}_minus"
         if plus_row in row_of:
             self._refresh_value_cells(table, component, plus_key, row_of[plus_row], d, value_col)
+            if tint is not None:
+                self._tint_row(table, row_of[plus_row], tint, ncols)
         if minus_row in row_of:
             minus_key = (f"{base}_minus" if transform_index is None
                          else f"tf{transform_index}:{base}_minus")
             self._refresh_value_cells(table, component, minus_key, row_of[minus_row], d, value_col)
+            if tint is not None:
+                self._tint_row(table, row_of[minus_row], tint, ncols)
 
     def _pick_copy_source(self, component, key, candidates):
         """Show a list of candidate components; return the chosen one or None."""
@@ -2154,7 +2234,8 @@ class GeneratorTab(QWidget):
             return None
         return candidates[labels.index(choice)]
 
-    def _do_copy(self, component, key, table, row_of, d, value_col, row_key=None):
+    def _do_copy(self, component, key, table, row_of, d, value_col,
+                 row_key=None, tint=None, on_changed=None):
         row_key = row_key or key
         candidates = self._copy_candidates(component, key)
         if not candidates:
@@ -2166,16 +2247,27 @@ class GeneratorTab(QWidget):
         source = self._pick_copy_source(component, key, candidates)
         if source is None:
             return
-        self._copy_param_from(component, key, source)
+        try:
+            self._copy_param_from(component, key, source)
+        except ValueError as exc:
+            QMessageBox.critical(self, "Copy parameter", str(exc))
+            return
+        if on_changed is not None:
+            on_changed()
+        ncols = value_col + d
         if row_key in row_of:
             self._refresh_value_cells(
                 table, component, key, row_of[row_key], d, value_col)
+            if tint is not None:
+                self._tint_row(table, row_of[row_key], tint, ncols)
         base, sign = self._split_pair(row_key)
         minus_row = f"{base}_minus"
         if sign == "plus" and minus_row in row_of:
             self._refresh_value_cells(
                 table, component, self._mirror_data_key(key, base),
                 row_of[minus_row], d, value_col)
+            if tint is not None:
+                self._tint_row(table, row_of[minus_row], tint, ncols)
 
     def _refresh_value_cells(self, table, component, key, row_idx, d, value_col):
         arr = self._param_value_array(component, key)
@@ -2300,7 +2392,11 @@ class GeneratorTab(QWidget):
                     _refresh(mkey, params)
 
         def _do_reroll():
-            self._reroll_transform_param(component, t_index, pname)
+            try:
+                self._reroll_transform_param(component, t_index, pname)
+            except ValueError as exc:
+                QMessageBox.critical(self, "Reroll parameter", str(exc))
+                return
             _refresh_after_change()
             if on_changed is not None:
                 on_changed()
@@ -2337,7 +2433,11 @@ class GeneratorTab(QWidget):
             seed, ok = QInputDialog.getInt(
                 self, "Reroll with seed", "Seed:", current, 0, 1_000_000, 1)
             if ok:
-                self._set_transform_seed_override(component, t_index, pname, seed)
+                try:
+                    self._set_transform_seed_override(component, t_index, pname, seed)
+                except ValueError as exc:
+                    QMessageBox.critical(self, "Reroll with seed", str(exc))
+                    return
                 _refresh_after_change()
                 if on_changed is not None:
                     on_changed()
@@ -2408,7 +2508,7 @@ class GeneratorTab(QWidget):
         if mode == 5:
             kwargs["specific_angle"] = float((spec or {}).get("angle", 45.0))
         if mode == 7:
-            if (spec or {}).get("block_sizes"):
+            if (spec or {}).get("grouping") == "manual" and (spec or {}).get("block_sizes"):
                 kwargs["block_sizes"] = list((spec or {}).get("block_sizes", []))
             if (spec or {}).get("angle_mode") == "randomize":
                 kwargs["randomize_angles"] = True
@@ -2495,6 +2595,12 @@ class GeneratorTab(QWidget):
         """
         if not hasattr(self, "_param_panel"):
             return
+        scroll = getattr(self, "_param_scroll", None)
+        if getattr(self, "_editor_mode", "none") in ("none", "block"):
+            self._param_panel.setMinimumWidth(260)
+            if scroll is not None:
+                scroll.setMinimumWidth(280)
+            return
         max_row_w = 0
         for entry in self._row_factory.rows.values():
             # Skip deleted Qt widgets if a rebuild or another update leaves
@@ -2517,17 +2623,19 @@ class GeneratorTab(QWidget):
         needed = max_row_w + 72
         target = max(_PANEL_BASE_MIN, needed)
         self._param_panel.setMinimumWidth(target)
-        # Include the vertical scrollbar width in the scroll area's minimum
-        # width so the viewport can display the full parameter panel.
+        # Cap scroll area minimum width so the three Generator columns stay
+        # balanced and usable even at the minimum window width (960 px), while
+        # the inner panel keeps its natural width and scrolls if narrower.
         scroll = getattr(self, "_param_scroll", None)
         if scroll is not None:
             sb = scroll.verticalScrollBar().sizeHint().width()
-            scroll.setMinimumWidth(target + sb + 2)
+            scroll.setMinimumWidth(min(target + sb + 2, 400))
 
     def _on_parameter_row_visibility_changed(self) -> None:
         """Refresh editor geometry after mode-dependent row content changes."""
         self._recompute_panel_min_width()
         self._refresh_component_body_height()
+        self._recompute_panel_min_width()
 
     def _sync_neutralize_inputs(self, enabled: bool) -> None:
         """Show/hide Delta and r_ref when the Enable checkbox toggles.
@@ -2540,6 +2648,7 @@ class GeneratorTab(QWidget):
         self.delta_spin.setEnabled(bool(enabled))
         self.rref_spin.setEnabled(bool(enabled))
         self._refresh_component_body_height()
+        self._recompute_panel_min_width()
 
     def _sync_rotation_visibility(self) -> None:
         """Show only the controls the selected RotationMode uses."""
@@ -2877,6 +2986,7 @@ class GeneratorTab(QWidget):
         self._pending_transforms[idx] = self._capture_transform_spec(existing_scalar)
         # Exit transform-target mode after apply.
         self._transform_apply_target = None
+        self.apply_changes_btn.setEnabled(self._editor_mode in ("block", "edit"))
         self._refresh_transform_list()
         return True
 
@@ -2887,6 +2997,7 @@ class GeneratorTab(QWidget):
         # if a later selected row shifts down, keep tracking the same row.
         if self._transform_apply_target == idx:
             self._transform_apply_target = None
+            self.apply_changes_btn.setEnabled(self._editor_mode in ("block", "edit"))
         elif (self._transform_apply_target is not None
               and self._transform_apply_target > idx):
             self._transform_apply_target -= 1
@@ -2907,6 +3018,7 @@ class GeneratorTab(QWidget):
             # Indices shifted by the reorder; release the apply target and let
             # the user click the row again.
             self._transform_apply_target = None
+            self.apply_changes_btn.setEnabled(self._editor_mode in ("block", "edit"))
             # Re-render so the row numbers update.
             self._refresh_transform_list()
 
@@ -2914,11 +3026,14 @@ class GeneratorTab(QWidget):
     def _draw_scalar(spec: dict, rng) -> float:
         return generator_sampling._draw_scalar(spec, rng)
 
-    def _realize_transforms(self, d: int, rng_for, specs: Optional[List[dict]] = None) -> List[dict]:
+    def _realize_transforms(
+            self, d: int, rng_for, specs: Optional[List[dict]] = None,
+            param_copies: Optional[dict] = None) -> List[dict]:
         source_specs = self._pending_transforms if specs is None else specs
         if d < MIN_GUI_BLOCK_DIMENSION:
             raise ValueError(GUI_BLOCK_DIMENSION_MESSAGE)
-        return generator_sampling.realize_transforms(d, rng_for, source_specs)
+        return generator_sampling.realize_transforms(
+            d, rng_for, source_specs, param_copies=param_copies)
 
     def _check_block_dimension(self, d: int) -> bool:
         if d < MIN_GUI_BLOCK_DIMENSION:
@@ -2926,13 +3041,16 @@ class GeneratorTab(QWidget):
             return False
         return True
 
-    def _editor_component_vectors(self, d: int, rng_for, baseline: str):
+    def _editor_component_vectors(
+            self, d: int, rng_for, baseline: str,
+            param_copies: Optional[dict] = None):
         """Sample c/κ/p, p_single, and rotation from the current editor state.
 
         Returns ``(generated, rotation_spec)``. Raises ``ValueError`` on
         invalid rotation inputs; callers surface it in a dialog.
         """
-        generated = self._generate_component_vectors(d, rng_for, baseline)
+        generated = self._generate_component_vectors(
+            d, rng_for, baseline, param_copies=param_copies)
         if baseline == "B":
             generated["p_single"] = float(self.p_single_spin.value())
         psi, R, rotation_spec = self._read_rotation(d, rng_for)
@@ -2969,10 +3087,17 @@ class GeneratorTab(QWidget):
             for name in self.vector_rows
             if name in generated
         }
+        # Mirror visible + specs onto hidden - rows so rerolls, pair-sharing,
+        # and saved provenance match the spec actually used to sample both sides.
+        for base in ("kappa", "p"):
+            plus_key, minus_key = f"{base}_plus", f"{base}_minus"
+            if plus_key in comp.vector_specs and minus_key in comp.vector_specs:
+                comp.vector_specs[minus_key] = dict(comp.vector_specs[plus_key])
         comp.pair_coupled = dict(self._pair_coupled)
         comp.reroll_counters = counters
         comp.param_seed_overrides = dict(seed_overrides or {})
-        comp.transform_specs = [dict(t) for t in self._pending_transforms]
+        import copy
+        comp.transform_specs = copy.deepcopy(self._pending_transforms)
         comp.transforms = transforms
 
     def on_add_component(self) -> None:
@@ -3000,6 +3125,7 @@ class GeneratorTab(QWidget):
             comp, baseline=baseline, seed=seed, generated=generated,
             rotation_spec=rotation_spec, counters=counters, transforms=transforms)
         blk.components.append(comp)
+        self._has_unsaved_changes = True
         self._refresh_tree()
         # Leave "new" before re-selecting so the discard guard can't misfire.
         self._new_component_block = None
@@ -3010,6 +3136,7 @@ class GeneratorTab(QWidget):
             if self.tree.topLevelItem(i).data(0, _ROLE) is blk:
                 self.tree.setCurrentItem(self.tree.topLevelItem(i))
                 break
+        self.tree.setFocus()
         self._warn_if_block_has_hidden_component_centres(blk)
 
     def _warn_if_block_has_hidden_component_centres(self, block: "ExpBlock") -> bool:
@@ -3134,8 +3261,8 @@ class GeneratorTab(QWidget):
         # Empty-state hint: shown when the tree has no blocks yet. Hidden
         # automatically by _refresh_tree() once the inventory has any block.
         self.tree_empty_hint = QLabel(
-            "<i>No blocks yet. Create one with <b>+ Add Block</b> on the "
-            "top of this pane to start authoring components.</i>")
+            "<i>No blocks yet. Create one with <b>+ Add Block</b> "
+            "below to start authoring components.</i>")
         self.tree_empty_hint.setWordWrap(True)
         self.tree_empty_hint.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.tree_empty_hint.setStyleSheet("color: #9aa0a6; padding: 24px;")
@@ -3149,17 +3276,20 @@ class GeneratorTab(QWidget):
         # New-block inputs sit below the tree, above the instance actions.
         layers_layout.addWidget(self._build_add_block_card())
 
-        # Instance actions: an even pair sits side by side.
+        # Instance actions stacked vertically so full labels never clip when
+        # the window is resized to its minimum width.
         self.build_btn = QPushButton("Prepare Instance for ELA")
         self.build_btn.setProperty("variant", "primary")
+        self.build_btn.setMinimumHeight(32)
         self.save_btn = QPushButton("Save Instance JSON")
+        self.save_btn.setMinimumHeight(32)
         self.instance_actions_widget = QWidget()
         self.instance_actions_widget.setObjectName("instanceActionsWidget")
         self.instance_actions_widget.setStyleSheet(
             "QWidget#instanceActionsWidget { background: transparent; }")
-        instance_actions = QHBoxLayout(self.instance_actions_widget)
+        instance_actions = QVBoxLayout(self.instance_actions_widget)
         instance_actions.setContentsMargins(0, 0, 0, 0)
-        instance_actions.setSpacing(8)
+        instance_actions.setSpacing(6)
         instance_actions.addWidget(self.build_btn)
         instance_actions.addWidget(self.save_btn)
         self.instance_actions_layout = instance_actions
@@ -3178,6 +3308,7 @@ class GeneratorTab(QWidget):
         weight = float(self.weight_input.value())
         block = ExpBlock(label=label, d_b=d_b, weight=weight, components=[])
         self.inventory.blocks.append(block)
+        self._has_unsaved_changes = True
         self._refresh_tree()
         # Auto-select the new block so the user can immediately add components.
         node = self.tree.topLevelItem(self.tree.topLevelItemCount() - 1)
@@ -3500,7 +3631,9 @@ class GeneratorTab(QWidget):
         summary.setStyleSheet("color: #0f172a;")
         scroll_layout.addWidget(summary)
         d = int(block.d_b)
-        action_toggles, register_action_table = self._make_action_column_toggles()
+        action_toggles, register_action_table = self._make_action_column_toggles(
+            initial_states=getattr(dialog, "_action_toggle_states", None))
+        dialog._action_checks = action_toggles._action_checks
         scroll_layout.addWidget(action_toggles)
         value_col = 4
 
@@ -3570,12 +3703,11 @@ class GeneratorTab(QWidget):
                         table.setSpan(row_idx, 2, 2, 1)
                         share_btn = self._make_share_pair_button(
                             component, base, table, row_of, d, value_col=value_col,
-                            tint=tint, dialog=dialog)
+                            tint=tint, dialog=dialog, on_changed=mark_changed)
                     else:
                         share_btn = self._make_copy_button(
                             component, name, table, row_of, d,
-                            value_col=value_col, tint=tint)
-                    share_btn.clicked.connect(mark_changed)
+                            value_col=value_col, tint=tint, on_changed=mark_changed)
                     table.setCellWidget(
                         row_idx, 2, self._centered_icon_cell(share_btn, bg=tint))
             for dim_idx in range(d):
@@ -3657,12 +3789,12 @@ class GeneratorTab(QWidget):
                             share_btn = self._make_share_pair_button(
                                 component, base, transform_table, trow_of, d,
                                 value_col=value_col, tint=tint, dialog=dialog,
-                                transform_index=t_index)
+                                transform_index=t_index, on_changed=mark_changed)
                         else:
                             share_btn = self._make_copy_button(
                                 component, f"tf{t_index}:{name}", transform_table,
-                                trow_of, d, value_col=value_col, tint=tint, row_key=name)
-                        share_btn.clicked.connect(mark_changed)
+                                trow_of, d, value_col=value_col, tint=tint,
+                                row_key=name, on_changed=mark_changed)
                         transform_table.setCellWidget(
                             row_idx, 2, self._centered_icon_cell(share_btn, bg=tint))
                 for dim_idx in range(d):
@@ -3679,12 +3811,24 @@ class GeneratorTab(QWidget):
 
     def _rebuild_parameters_body(self, dialog):
         """Clear and repopulate the dialog body (after a direction change)."""
+        checks = getattr(dialog, "_action_checks", None)
+        if isinstance(checks, dict):
+            dialog._action_toggle_states = {
+                k: cb.isChecked() for k, cb in checks.items()
+            }
+
+        def _clear_layout(lay):
+            while lay.count():
+                item = lay.takeAt(0)
+                w = item.widget()
+                if w is not None:
+                    w.deleteLater()
+                sub = item.layout()
+                if sub is not None:
+                    _clear_layout(sub)
+
         sl = dialog._pp_scroll_layout
-        while sl.count():
-            item = sl.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
+        _clear_layout(sl)
         self._populate_parameters_dialog_body(
             dialog, sl, dialog._pp_block, dialog._pp_component)
 
@@ -3798,6 +3942,7 @@ class GeneratorTab(QWidget):
             if self._block_apply_target is block:
                 self._block_apply_target = None
             self.inventory.blocks.remove(block)
+            self._has_unsaved_changes = bool(self.inventory.blocks)
             self._reindex_component_labels()
             self._refresh_tree()
             self._on_tree_selection_changed()
@@ -3808,6 +3953,7 @@ class GeneratorTab(QWidget):
         """Remove one component from a block."""
         if block in self.inventory.blocks and component in block.components:
             block.components.remove(component)
+            self._has_unsaved_changes = True
             self._reindex_component_labels()
             # If the editor was tracking this component, stop tracking it.
             if self._component_apply_target == (block, component):
@@ -3831,10 +3977,11 @@ class GeneratorTab(QWidget):
         import copy
         twin = copy.deepcopy(component)
         twin.label = self._component_label(target_block)
-        target_block.components.append(twin)
         if int(target_block.d_b) != int(src_block.d_b):
             # Same seed → deterministic, correctly-sized regeneration for the new d.
             self._regenerate_component_for_dimension(twin, int(target_block.d_b))
+        target_block.components.append(twin)
+        self._has_unsaved_changes = True
         self._refresh_tree()
 
     def _prompt_clone_component(self, src_block, component) -> None:
@@ -3856,7 +4003,7 @@ class GeneratorTab(QWidget):
 
     @staticmethod
     def _default_hint_html() -> str:
-        return ("<i>Create a block with <b>+ Add Block</b> above, "
+        return ("<i>Create a block with <b>+ Add Block</b> in Instance Layers, "
                 "or click an existing block in the tree, before adding components.</i>")
 
     def _load_component_spec_into_editor(self, block: "ExpBlock",
@@ -3867,6 +4014,11 @@ class GeneratorTab(QWidget):
         is the current Apply Changes target.
         """
         self.baseline_combo.setCurrentText(component.baseline)
+        gen = component.generated or {}
+        p_single_val = gen.get("p_single")
+        self.p_single_spin.setValue(
+            float(p_single_val) if (component.baseline == "B" and p_single_val is not None) else 0.5
+        )
         scalars = component.scalars or {}
         self.beta_spin.setValue(float(scalars.get("beta", 0.0)))
         neut = scalars.get("neutralize", {})
@@ -3933,6 +4085,8 @@ class GeneratorTab(QWidget):
 
     def _load_block_into_editor(self, block: "ExpBlock") -> None:
         """Replay block-level values into the middle panel."""
+        self._block_dim_raw_text = None
+        self._block_weight_raw_text = None
         self.block_dim_input.setValue(int(block.d_b))
         self.block_weight_input.setValue(float(block.weight))
 
@@ -3959,6 +4113,7 @@ class GeneratorTab(QWidget):
 
     def _notify_changes_applied(self) -> None:
         """Confirm a successful Apply Changes so the user knows it worked."""
+        self._has_unsaved_changes = True
         QMessageBox.information(
             self, "Apply Changes", "The changes have been applied.")
 
@@ -3970,6 +4125,42 @@ class GeneratorTab(QWidget):
         """
         if block not in self.inventory.blocks:
             return False
+        raw_dim = getattr(self, "_block_dim_raw_text", None)
+        if raw_dim is not None:
+            self._block_dim_raw_text = None
+            raw_dim_s = raw_dim.strip()
+            try:
+                parsed_d = int(raw_dim_s)
+            except ValueError:
+                parsed_d = None
+            if parsed_d is None or parsed_d < MIN_GUI_BLOCK_DIMENSION or parsed_d > 1000:
+                self._load_block_into_editor(block)
+                QMessageBox.warning(
+                    self,
+                    "Invalid Block Dimension",
+                    f"Invalid dimension value: {raw_dim_s!r}.\n\n"
+                    f"Block dimension must be an integer between "
+                    f"{MIN_GUI_BLOCK_DIMENSION} and 1000.",
+                )
+                return False
+        raw_w = getattr(self, "_block_weight_raw_text", None)
+        if raw_w is not None:
+            self._block_weight_raw_text = None
+            raw_w_s = raw_w.strip()
+            try:
+                parsed_w = float(raw_w_s)
+            except ValueError:
+                parsed_w = None
+            if (parsed_w is None or not math.isfinite(parsed_w)
+                    or parsed_w < 0.001 or parsed_w > 1e6):
+                self._load_block_into_editor(block)
+                QMessageBox.warning(
+                    self,
+                    "Invalid Block Weight",
+                    f"Invalid weight value: {raw_w_s!r}.\n\n"
+                    "Block weight must be a finite number between 0.001 and 1,000,000.",
+                )
+                return False
         old_d = int(block.d_b)
         new_d = int(self.block_dim_input.value())
         new_weight = float(self.block_weight_input.value())
@@ -3991,6 +4182,8 @@ class GeneratorTab(QWidget):
                 self._load_block_into_editor(block)
                 return False
 
+        old_weight = block.weight
+        snapshots = [(c, c.generated, c.transforms) for c in block.components]
         block.weight = new_weight
         if dimension_changed:
             block.d_b = new_d
@@ -3999,6 +4192,10 @@ class GeneratorTab(QWidget):
                     self._regenerate_component_for_dimension(component, new_d)
             except ValueError as exc:
                 block.d_b = old_d
+                block.weight = old_weight
+                for comp_ref, old_gen, old_tf in snapshots:
+                    comp_ref.generated = old_gen
+                    comp_ref.transforms = old_tf
                 QMessageBox.critical(self, "Apply Changes", str(exc))
                 return False
 
@@ -4019,6 +4216,7 @@ class GeneratorTab(QWidget):
             raise ValueError(GUI_BLOCK_DIMENSION_MESSAGE)
         seed = int(component.seed)
         rng_for = self._component_rng_for(component)
+        copies = getattr(component, "param_copies", None) or {}
         baseline = component.baseline
         coupled = getattr(component, "pair_coupled", None) or {}
         generated = {}
@@ -4030,22 +4228,53 @@ class GeneratorTab(QWidget):
             # regenerated component keeps κ⁻ = κ⁺ (matched ±).
             if sign == "minus" and base in {"kappa", "p"}:
                 continue
-            generated[name] = self._sample_vector_from_spec(name, spec, d, rng_for(name))
+            eff_spec = (copies.get(name) or {}).get("spec") or spec
+            generated[name] = self._sample_vector_from_spec(name, eff_spec, d, rng_for(name))
             if sign == "plus" and base in {"kappa", "p"}:
                 minus = f"{base}_minus"
                 if coupled.get(base, True):
                     generated[minus] = generated[name].copy()
                 else:
-                    generated[minus] = self._sample_vector_from_spec(minus, spec, d, rng_for(minus))
+                    eff_m_spec = (copies.get(minus) or {}).get("spec") or spec
+                    generated[minus] = self._sample_vector_from_spec(minus, eff_m_spec, d, rng_for(minus))
         if baseline == "B":
             generated["p_single"] = float(
                 component.generated.get("p_single", 1.0))
-        psi, R = self._rotation_from_spec(d, rng_for("rotation"), component.rotation or {"mode": 1})
+        rot_spec = dict(component.rotation or {"mode": 1})
+        if (int(rot_spec.get("mode", 1)) == 7
+                and rot_spec.get("grouping") == "manual"
+                and rot_spec.get("block_sizes")):
+            raw_sizes = [int(s) for s in rot_spec.get("block_sizes", [])]
+            raw_angles = list(rot_spec.get("block_angles", []))
+            if sum(raw_sizes) > d:
+                kept_sizes: list[int] = []
+                kept_angles: list[float] = []
+                used = 0
+                for idx_s, sz in enumerate(raw_sizes):
+                    rem = d - used
+                    if rem < 2:
+                        break
+                    eff = min(sz, rem)
+                    if eff >= 2:
+                        kept_sizes.append(eff)
+                        if idx_s < len(raw_angles):
+                            kept_angles.append(float(raw_angles[idx_s]))
+                        used += eff
+                if kept_sizes:
+                    rot_spec["block_sizes"] = kept_sizes
+                    if "block_angles" in rot_spec:
+                        rot_spec["block_angles"] = kept_angles
+                else:
+                    rot_spec["grouping"] = "auto"
+                    rot_spec.pop("block_sizes", None)
+                component.rotation = rot_spec
+        psi, R = self._rotation_from_spec(d, rng_for("rotation"), rot_spec)
         generated["Psi_deg"] = psi
         generated["R"] = R
         component.generated = generated
         component.transforms = self._realize_transforms(
-            d, rng_for, getattr(component, "transform_specs", None) or [])
+            d, rng_for, getattr(component, "transform_specs", None) or [],
+            param_copies=copies)
 
     def _on_save_component(self, block: "ExpBlock",
                            component: "ExpComponent") -> bool:
@@ -4062,20 +4291,53 @@ class GeneratorTab(QWidget):
             return False
         seed = int(self.seed_spin.value())
         # Editing preserves the component's identity, so keep its reroll counters
-        # and any copy overrides; only the (possibly changed) seed and specs
-        # drive the redraw.
+        # and untouched copy overrides; if the user explicitly changed a
+        # parameter's spec or +/- direction in the editor, detach any copy
+        # override on that parameter so the new editor settings take effect.
         counters = getattr(component, "reroll_counters", None) or {}
         seed_overrides = getattr(component, "param_seed_overrides", None) or {}
-        rng_for = self._rng_for(
-            seed, counters, getattr(component, "param_copies", None) or {},
-            seed_overrides)
+        copies = getattr(component, "param_copies", None) or {}
+        if copies:
+            old_vspecs = getattr(component, "vector_specs", None) or {}
+            old_coupled = getattr(component, "pair_coupled", None) or {}
+            new_c_spec = self._vector_spec_from_row("c")
+            if "c" in copies and new_c_spec != old_vspecs.get("c"):
+                copies.pop("c", None)
+            for base in ("kappa", "p"):
+                plus_k, minus_k = f"{base}_plus", f"{base}_minus"
+                new_spec = self._vector_spec_from_row(plus_k)
+                spec_changed = new_spec != old_vspecs.get(plus_k)
+                dir_changed = bool(self._pair_coupled.get(base, True)) != bool(old_coupled.get(base, True))
+                if spec_changed or dir_changed:
+                    copies.pop(plus_k, None)
+                    copies.pop(minus_k, None)
+            old_tspecs = getattr(component, "transform_specs", None) or []
+            for ti, new_t in enumerate(self._pending_transforms):
+                old_t = old_tspecs[ti] if ti < len(old_tspecs) else None
+                if old_t is None or old_t.get("name") != new_t.get("name"):
+                    for k in [k for k in copies if k.startswith(f"tf{ti}:")]:
+                        copies.pop(k, None)
+                    continue
+                old_vec = old_t.get("vec", {}) or {}
+                new_vec = new_t.get("vec", {}) or {}
+                old_tc = old_t.get("coupled", {}) or {}
+                new_tc = new_t.get("coupled", {}) or {}
+                for pname, nspec in new_vec.items():
+                    base, _sign = self._split_pair(pname)
+                    tf_key = f"tf{ti}:{pname}"
+                    if tf_key not in copies:
+                        continue
+                    if nspec != old_vec.get(pname) or (base in new_tc and bool(new_tc.get(base, True)) != bool(old_tc.get(base, True))):
+                        copies.pop(tf_key, None)
+        rng_for = self._rng_for(seed, counters, copies, seed_overrides)
         baseline = self.baseline_combo.currentText()
         try:
-            generated, rotation_spec = self._editor_component_vectors(d, rng_for, baseline)
+            generated, rotation_spec = self._editor_component_vectors(
+                d, rng_for, baseline, param_copies=copies)
+            transforms = self._realize_transforms(d, rng_for, param_copies=copies)
         except ValueError as exc:
             QMessageBox.critical(self, "Apply Changes", str(exc))
             return False
-        transforms = self._realize_transforms(d, rng_for)
         self._apply_editor_state(
             component, baseline=baseline, seed=seed, generated=generated,
             rotation_spec=rotation_spec, counters=counters, transforms=transforms,
@@ -4187,6 +4449,7 @@ class GeneratorTab(QWidget):
         else:
             self.active_block_hint.setVisible(False)
         self._refresh_component_body_height()
+        self._recompute_panel_min_width()
 
     def _confirm_discard_new_component(self) -> bool:
         """Ask before abandoning an uncommitted new component. True = discard."""
@@ -4251,6 +4514,9 @@ class GeneratorTab(QWidget):
         if idx < 0 or idx >= len(snapshots):
             return
         self._active_composite_idx = idx
+        composites = getattr(self.inventory, "composites", [])
+        if 0 <= idx < len(composites):
+            self.inventory.composite = composites[idx]
         self.inventory.blocks = copy.deepcopy(snapshots[idx])
         self._refresh_tree()
         self._on_tree_selection_changed()
@@ -4300,7 +4566,11 @@ class GeneratorTab(QWidget):
 
     def on_save_composite(self) -> None:
         from portal_studio.experiment.assemble import save_studio_composite
-        if self.inventory.composite is None:
+        composites = getattr(self.inventory, "composites", [])
+        target = self.inventory.composite
+        if self._active_composite_idx is not None and 0 <= self._active_composite_idx < len(composites):
+            target = composites[self._active_composite_idx]
+        if target is None:
             QMessageBox.information(
                 self, "Save Instance JSON", "Prepare an instance for ELA first.")
             return
@@ -4310,10 +4580,11 @@ class GeneratorTab(QWidget):
             return
         try:
             written = save_studio_composite(
-                self.inventory.composite,
+                target,
                 filename=os.path.basename(path),
                 output_dir=os.path.dirname(path) or ".")
         except Exception as exc:   # noqa: BLE001
             QMessageBox.critical(self, "Save Instance JSON", str(exc))
             return
+        self._has_unsaved_changes = False
         QMessageBox.information(self, "Saved", f"Instance JSON saved to:\n{written}")

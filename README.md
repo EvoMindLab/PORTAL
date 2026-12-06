@@ -344,8 +344,33 @@ separate implementation license terms.
 
 Create a wrapper in `algorithms/` that inherits from `BaseAlgorithm`, implements
 `run(problem)`, evaluates through `problem.evaluate` or `evaluate_batch`, and
-returns `self._make_result(problem)`. Restart Studio to discover it. See the
-manual and `algorithms/DE.py`, `PSO.py`, and `PatternSearch.py` for examples.
+returns `self._make_result(problem)`. Restart Studio to discover it—no Studio
+source files need to be modified. See the manual and `algorithms/DE.py`,
+`PSO.py`, and `PatternSearch.py` for examples.
+
+Notes for wrapper authors:
+
+- **Discovery and helpers:** define one `BaseAlgorithm` subclass per file in
+  `algorithms/` (both `from base_algorithm import BaseAlgorithm` and
+  `from algorithms.base_algorithm import BaseAlgorithm` are supported). Sibling
+  helper `.py` modules that do not subclass `BaseAlgorithm` are ignored by
+  discovery and can be imported by bare module name.
+- **Parameters:** give every constructor argument a default value and standard
+  type annotation (`int`, `float`, `bool`, `str`, `Optional[T]`, `Literal[...]`,
+  or `Enum`). Studio builds parameter controls automatically, passes your exact
+  `__init__` default when `auto` (`None`) fields are left blank, and reads an
+  optional class-level `PARAM_SPECS` dict for custom ranges, steps, choices, or
+  tooltips.
+- **Bounds and batching:** `problem.evaluate` and `problem.evaluate_batch` do
+  not clip candidates automatically; repair or clip solutions to
+  `[problem.lb, problem.ub]` before evaluating. In Studio, out-of-bounds or
+  non-finite (`NaN`/`Inf`) candidates consume 1 FE and return `+inf` without
+  updating `best_f`/`best_x`. Handle truncated return arrays from
+  `problem.evaluate_batch(X)` when a batch reaches the end of the FE budget.
+- **Reproducible randomness:** Studio seeds Python's `random` and legacy
+  `np.random` before `run(problem)`. If your algorithm uses
+  `np.random.default_rng(...)` or an external RNG, seed it with
+  `getattr(problem, "algorithm_seed", None)`.
 
 ## Check the installation
 

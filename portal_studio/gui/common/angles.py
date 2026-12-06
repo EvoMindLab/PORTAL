@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import math
 
+from PySide6.QtCore import QLocale
+from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import QLineEdit
 
 from .widgets import NoWheelDoubleSpinBox
@@ -53,19 +55,52 @@ class DegreeSpinBox(NoWheelDoubleSpinBox):
         self._loading_degrees = False
         self._loaded_degrees = 0.0
         self._loaded_value = 0.0
+        self._user_edited = False
         super().__init__(parent)
+        self.setLocale(QLocale.c())
         self.setDecimals(17)
         self.setRange(-360.0, 360.0)
         self.setSingleStep(1.0)
         self.setButtonSymbols(self.ButtonSymbols.NoButtons)
         self.setMinimumWidth(78)
         self.setMaximumWidth(120)
+        self.valueChanged.connect(self._on_value_changed)
+
+    def _on_value_changed(self, _value: float) -> None:
+        if not self._loading_degrees:
+            self._user_edited = True
 
     def textFromValue(self, value: float) -> str:
         return format(value, '.17g')
 
+    def valueFromText(self, text: str) -> float:
+        cleaned = text.strip().replace(",", ".")
+        try:
+            val = float(cleaned)
+        except ValueError:
+            return self.value()
+        return val if math.isfinite(val) else self.value()
+
+    def validate(self, text: str, pos: int):
+        cleaned = text.strip()
+        if cleaned in ("", "-", "+", ".", "-.", "+."):
+            return (QValidator.State.Intermediate, text, pos)
+        norm = cleaned.replace(",", ".")
+        if norm.lower().endswith(("e", "e+", "e-")):
+            return (QValidator.State.Intermediate, text, pos)
+        try:
+            val = float(norm)
+        except ValueError:
+            return (QValidator.State.Invalid, text, pos)
+        if not math.isfinite(val):
+            return (QValidator.State.Invalid, text, pos)
+        if self.minimum() <= val <= self.maximum():
+            return (QValidator.State.Acceptable, text, pos)
+        return (QValidator.State.Intermediate, text, pos)
+
     def set_degrees(self, degrees: float) -> None:
         self._loaded_degrees = float(degrees)
+        self._user_edited = False
         self._loading_degrees = True
         try:
             self.setValue(degrees)
@@ -74,6 +109,6 @@ class DegreeSpinBox(NoWheelDoubleSpinBox):
             self._loading_degrees = False
 
     def degrees_value(self) -> float:
-        if self._loading_degrees or self.value() == self._loaded_value:
+        if self._loading_degrees or (not self._user_edited and self.value() == self._loaded_value):
             return self._loaded_degrees
         return self.value()

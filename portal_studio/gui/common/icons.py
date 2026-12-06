@@ -106,6 +106,17 @@ def make_x_icon(color: str = "#d64545", size: int = 16) -> QIcon:
     return QIcon(pm)
 
 
+def make_stop_icon(color: str = "#d64545", size: int = 16) -> QIcon:
+    """Filled rounded square for stopping an individual running task."""
+    pm, p = _begin(size)
+    m = 4.2
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(QColor(color)))
+    p.drawRoundedRect(QRectF(m, m, size - 2 * m, size - 2 * m), 1.6, 1.6)
+    p.end()
+    return QIcon(pm)
+
+
 def make_question_icon(color: str = "#4c5870", size: int = 16) -> QIcon:
     pm, p = _begin(size)
     font = QFont()

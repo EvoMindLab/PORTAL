@@ -8,6 +8,7 @@ save the same figure to any subset of ``{png, pdf, svg}``.
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from dataclasses import dataclass
@@ -87,11 +88,17 @@ def load_trend_series_from_selection(selection: Sequence[SelectionItem],
                             _resolve_label(item, legend_label_mode, algorithm_param_key),
                             fe, mean, standard_error(m2, count)))
                     continue
-        trend_path = Path(item.bundle_path) / "trend.sqlite"
+        trend_path = (Path(item.bundle_path) / "trend.sqlite").resolve()
         if not trend_path.is_file():
             continue
-        cx = sqlite3.connect(trend_path, timeout=5.0)
+        cx = sqlite3.connect(trend_path.as_uri() + "?mode=ro", uri=True, timeout=5.0)
+        stderr_is_se = False
         try:
+            tables = {r[0] for r in cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "meta" in tables:
+                row = cx.execute("SELECT value FROM meta WHERE key='stderr_semantics'").fetchone()
+                if row and json.loads(row[0]) == "standard_error":
+                    stderr_is_se = True
             cur = cx.execute(
                 """SELECT fe, mean, stderr, count FROM trends
                    WHERE runset_uid = ? AND metric = ?
@@ -108,12 +115,15 @@ def load_trend_series_from_selection(selection: Sequence[SelectionItem],
             continue
         s_arr = np.asarray(s, dtype=float)
         n_arr = np.asarray(count, dtype=float)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            stderr = np.where(
-                n_arr > 1,
-                np.sqrt(s_arr / (n_arr * (n_arr - 1))),
-                0.0,
-            )
+        if stderr_is_se:
+            stderr = s_arr
+        else:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                stderr = np.where(
+                    n_arr > 1,
+                    np.sqrt(s_arr / (n_arr * (n_arr - 1))),
+                    0.0,
+                )
         out.append(TrendSeries(
             label=_resolve_label(item, legend_label_mode, algorithm_param_key),
             fe=np.asarray(fe, dtype=int),
@@ -135,8 +145,10 @@ def load_boxplot_series_from_selection(selection: Sequence[SelectionItem],
             values = read_normalised(item.bundle_path, item.runset_uid, metric)
             out.append(BoxplotSeries(_resolve_label(item, legend_label_mode, algorithm_param_key), values))
             continue
-        cx = sqlite3.connect(
-            Path(item.bundle_path) / "summary.sqlite", timeout=5.0)
+        summary_path = (Path(item.bundle_path) / "summary.sqlite").resolve()
+        if not summary_path.is_file():
+            continue
+        cx = sqlite3.connect(summary_path.as_uri() + "?mode=ro", uri=True, timeout=5.0)
         try:
             cur = cx.execute(
                 f"""SELECT {_safe_scalar_column(metric)} FROM runs
@@ -178,6 +190,7 @@ def render_trend(series: Sequence[TrendSeries], *,
     ax = fig.add_subplot(111)
     palette = _build_palette(len(series))
 
+    prepared = []
     all_positive = True
     for i, s in enumerate(series):
         mask = np.ones_like(s.fe, dtype=bool)
@@ -190,15 +203,23 @@ def render_trend(series: Sequence[TrendSeries], *,
             continue
         if mean.size and np.nanmin(mean) <= 0:
             all_positive = False
+        prepared.append((i, s, fe, mean, stderr))
+
+    use_log = (y_scale == "log") or (y_scale == "auto" and all_positive and bool(prepared))
+    pos_means = [float(np.nanmin(m[m > 0])) for _, _, _, m, _ in prepared if np.any(m > 0)]
+    log_floor = (min(pos_means) * 1e-2) if pos_means else 1e-15
+
+    for i, s, fe, mean, stderr in prepared:
         color = palette[i]
         ax.plot(fe, mean, label=s.label, color=color, linewidth=1.5)
-        ax.fill_between(fe, mean - stderr, mean + stderr,
-                        color=color, alpha=0.18, linewidth=0)
+        lower = np.maximum(mean - stderr, log_floor if use_log else 0.0)
+        upper = np.maximum(mean + stderr, lower)
+        ax.fill_between(fe, lower, upper, color=color, alpha=0.18, linewidth=0)
     ax.set_xlabel("Function evaluations")
     ax.set_ylabel(metric)
     if title:
         ax.set_title(title)
-    if y_scale == "log" or (y_scale == "auto" and all_positive and series):
+    if use_log:
         try:
             ax.set_yscale("log")
         except ValueError:
@@ -217,7 +238,7 @@ def render_trend(series: Sequence[TrendSeries], *,
         ax.xaxis.set_major_locator(MultipleLocator(interval))
         ax.xaxis.set_major_formatter(
             FuncFormatter(lambda v, _p: "0" if v == 0
-                          else (f"{int(v) // 1000}k" if v >= 1000 else str(int(v)))))
+                          else (f"{v / 1000:g}k" if v >= 1000 else f"{int(round(v))}")))
         x_start = float(x_min) if x_min is not None else 0.0
         cp = interval
         while cp <= x_end:

@@ -5,6 +5,7 @@ shows task status and final-absolute-error metrics inline.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import zipfile
 from dataclasses import asdict
@@ -160,6 +161,8 @@ class CompletedTasksPanel(QFrame):
         super().__init__(parent)
         self.setObjectName("projectPanel")
         self._registry = registry
+        self._has_unexported_results = False
+        self._known_completed_ids: set[str] = set()
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(12, 10, 12, 10)
@@ -195,6 +198,8 @@ class CompletedTasksPanel(QFrame):
             lambda: self.model.set_metric(self.metric_combo.currentData()))
         self.table = QTableView()
         self.table.setModel(self.model)
+        self.table.setWordWrap(False)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -210,16 +215,18 @@ class CompletedTasksPanel(QFrame):
         outer.addWidget(self.table, stretch=1)
 
         io_row = QHBoxLayout()
-        io_row.setSpacing(8)
+        io_row.setSpacing(6)
         self.import_btn = QPushButton("Import Finished Results")
         self.import_btn.setProperty("variant", "primary")
         self.import_btn.setMinimumHeight(32)
+        self.import_btn.setStyleSheet("QPushButton { padding: 6px 6px; font-size: 9.5pt; }")
         self.import_btn.clicked.connect(self._on_import_results)
         io_row.addWidget(self.import_btn)
 
         self.export_btn = QPushButton("Export Selected Results")
         self.export_btn.setProperty("variant", "primary")
         self.export_btn.setMinimumHeight(32)
+        self.export_btn.setStyleSheet("QPushButton { padding: 6px 6px; font-size: 9.5pt; }")
         self.export_btn.clicked.connect(self._on_export_results)
         io_row.addWidget(self.export_btn)
         registry.completed_changed.connect(self._sync_export_button)
@@ -238,7 +245,14 @@ class CompletedTasksPanel(QFrame):
         self._install_row_widgets()
 
     def _sync_export_button(self) -> None:
-        self.export_btn.setEnabled(bool(self._registry.completed()))
+        completed = self._registry.completed()
+        self.export_btn.setEnabled(bool(completed))
+        current_ids = {t.task_id for t in completed if t.status == "completed"}
+        if current_ids - self._known_completed_ids:
+            self._has_unexported_results = True
+        self._known_completed_ids = current_ids
+        if not current_ids:
+            self._has_unexported_results = False
 
     def _delete_completed_task(self, task_id: str) -> None:
         task = self._registry.by_id(task_id)
@@ -307,7 +321,24 @@ class CompletedTasksPanel(QFrame):
         except (OSError, ValueError, sqlite3.Error) as exc:
             QMessageBox.critical(self, "Export Results", str(exc))
             return
-        QMessageBox.information(self, "Export Results", f"Saved {len(tasks)} finished task(s) to {path}.")
+        self._has_unexported_results = False
+        msg = f"Saved {len(tasks)} finished task(s) to {path}."
+        try:
+            with zipfile.ZipFile(path) as archive:
+                manifest = json.loads(archive.read("manifest.json"))
+            integrity = manifest.get("integrity")
+            if isinstance(integrity, dict) and not integrity.get("protected_files_verified", True):
+                issues = integrity.get("issues") or []
+                summary = ", ".join(issues[:3])
+                if len(issues) > 3:
+                    summary += f", ... (+{len(issues) - 3} more)"
+                msg += (
+                    "\n\nNote: protected repository files differed from protected.sha256 "
+                    f"({summary}). This archive is flagged as unverified in manifest.json."
+                )
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+            pass
+        QMessageBox.information(self, "Export Results", msg)
 
     def _on_import_results(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -320,7 +351,7 @@ class CompletedTasksPanel(QFrame):
             for task in tasks:
                 if task.status == "completed" and task.output_dir:
                     task.metrics = _summarise(task.output_dir, task.runset_uid)
-        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, zipfile.BadZipFile) as exc:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error, zipfile.BadZipFile) as exc:
             QMessageBox.critical(self, "Import Results", str(exc))
             return
         existing = {t.task_id for t in self._registry.all_tasks()}
@@ -333,6 +364,21 @@ class CompletedTasksPanel(QFrame):
             self, "Import Results",
             f"Restored {len(tasks)} task(s) into Finished Tasks. "
             "Successful tasks are available in Statistical Analysis; no tasks were queued.")
+
+    def _sync_select_all(self) -> None:
+        rows = [
+            self.model.task_at(r) for r in range(self.model.rowCount())
+            if self.model.task_at(r) is not None
+        ]
+        selected = self.model.selected_ids()
+        all_checked = bool(rows) and all(t.task_id in selected for t in rows)
+        self.select_all_cb.blockSignals(True)
+        self.select_all_cb.setChecked(all_checked)
+        self.select_all_cb.blockSignals(False)
+
+    def _on_row_toggled(self, task_id: str, checked: bool) -> None:
+        self.model.toggle_selection(task_id, checked)
+        self._sync_select_all()
 
     def _install_row_widgets(self) -> None:
         for row in range(self.model.rowCount()):
@@ -352,7 +398,7 @@ class CompletedTasksPanel(QFrame):
                 cb.setChecked(checked)
                 tid = task.task_id
                 cb.toggled.connect(
-                    lambda checked, t=tid: self.model.toggle_selection(t, checked))
+                    lambda checked, t=tid: self._on_row_toggled(t, checked))
                 self.table.setIndexWidget(select_cell, cb)
 
             delete_cell = self.model.index(row, 7)
@@ -363,6 +409,7 @@ class CompletedTasksPanel(QFrame):
                     size=22,
                 )
                 self.table.setIndexWidget(delete_cell, delete_btn)
+        self._sync_select_all()
 
 
 def _fmt_metric(task: Task, key: str) -> str:
@@ -377,7 +424,7 @@ def _summarise(output_dir: str, runset_uid: str) -> dict[str, float]:
         return {}
     try:
         cx = sqlite3.connect(p, timeout=5.0)
-    except sqlite3.DatabaseError:
+    except sqlite3.Error:
         return {}
     try:
         cur = cx.execute(
@@ -385,9 +432,11 @@ def _summarise(output_dir: str, runset_uid: str) -> dict[str, float]:
                WHERE runset_uid = ? AND final_error IS NOT NULL""",
             (runset_uid,))
         values = np.asarray([r[0] for r in cur], dtype=float)
+    except sqlite3.Error:
+        return {}
     finally:
         cx.close()
-    if values.size == 0:
+    if values.size == 0 or not np.all(np.isfinite(values)):
         return {}
     mean = float(np.mean(values))
     median = float(np.median(values))
@@ -408,6 +457,6 @@ def _summarise(output_dir: str, runset_uid: str) -> dict[str, float]:
                            key + '_median': float(np.median(scaled)),
                            key + '_se': float(np.std(scaled, ddof=1) / np.sqrt(scaled.size))
                            if scaled.size > 1 else 0.})
-    except ValueError:
+    except (ValueError, sqlite3.Error, OSError):
         pass
     return result

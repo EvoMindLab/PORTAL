@@ -47,12 +47,29 @@ def sample_vector_from_spec(
 ) -> np.ndarray:
     """Sample one vector parameter from a stored mode/range spec."""
     mode = int(spec["mode"])
+    vmin = float(spec["vmin"])
+    vmax = float(spec["vmax"])
+    if not (np.isfinite(vmin) and np.isfinite(vmax)):
+        raise ValueError(f"{name} range bounds must be finite.")
+    if vmin > vmax:
+        raise ValueError(f"{name} min ({vmin:g}) must be <= max ({vmax:g}).")
     if name == "c":
+        exclusion_zone = None
+        if mode == 2:
+            excl_lo = float(spec["exclusion_lo"])
+            excl_hi = float(spec["exclusion_hi"])
+            if not (np.isfinite(excl_lo) and np.isfinite(excl_hi)):
+                raise ValueError("Centre exclusion zone bounds must be finite.")
+            if not (vmin < excl_lo <= excl_hi < vmax):
+                raise ValueError(
+                    f"Centre exclusion zone [{excl_lo:g}, {excl_hi:g}] must lie "
+                    f"strictly inside the centre range [{vmin:g}, {vmax:g}]."
+                )
+            exclusion_zone = [excl_lo, excl_hi]
         arr = sample_centers(
             rng, K=1, d=d,
-            c_min=spec["vmin"], c_max=spec["vmax"], mode=mode,
-            exclusion_zone=([spec["exclusion_lo"], spec["exclusion_hi"]]
-                            if mode == 2 else None),
+            c_min=vmin, c_max=vmax, mode=mode,
+            exclusion_zone=exclusion_zone,
         )
     elif name in ("kappa_plus", "kappa_minus"):
         arr = sample_kappa(
@@ -88,24 +105,35 @@ def _split_pair(name: str) -> tuple[str, str | None]:
 
 
 def _float_from_spec(value: Any, default: float = 0.0) -> float:
-    text = (value or "").strip()
-    return float(text) if text else default
+    if value is None:
+        val = float(default)
+    else:
+        text = str(value).strip()
+        val = float(text) if text else float(default)
+    if not np.isfinite(val):
+        raise ValueError(f"Transform parameter must be a finite number, got {value!r}.")
+    return val
 
 
 def _draw_scalar(spec: dict, rng: np.random.RandomState) -> float:
-    lo = _float_from_spec(spec["lo"])
-    hi = _float_from_spec(spec["hi"], lo)
+    lo = _float_from_spec(spec.get("lo"))
+    hi = _float_from_spec(spec.get("hi"), lo)
     if hi < lo:
         lo, hi = hi, lo
-    return lo if hi == lo else float(rng.uniform(lo, hi))
+    val = lo if hi == lo else float(rng.uniform(lo, hi))
+    if not np.isfinite(val):
+        raise ValueError("Sampled transform scalar parameter is not finite.")
+    return val
 
 
 def realize_transforms(
     d: int,
     rng_for_key: Callable[[str], np.random.RandomState],
     specs: list[dict] | None,
+    param_copies: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict]:
     """Freeze transform specs into engine-ready ``{name, params}`` mappings."""
+    copies = param_copies or {}
     out: list[dict] = []
     for i, transform in enumerate(specs or []):
         coupled = transform.get("coupled", {})
@@ -114,28 +142,43 @@ def realize_transforms(
             base, sign = _split_pair(pname)
             if sign == "minus" and base in coupled:
                 continue
-            mode = int(spec.get("mode", 1))
-            vmin = _float_from_spec(spec.get("vmin", "0"), 0.0)
-            vmax = _float_from_spec(spec.get("vmax", "0"), 0.0)
+            tf_key = f"tf{i}:{pname}"
+            eff_spec = (copies.get(tf_key) or {}).get("spec") or spec
+            mode = int(eff_spec.get("mode", 1))
+            vmin = _float_from_spec(eff_spec.get("vmin", "0"), 0.0)
+            vmax = _float_from_spec(eff_spec.get("vmax", "0"), 0.0)
             arr = sample_transform_inner_param(
-                rng_for_key(f"tf{i}:{pname}"), K=1, d=d, vmin=vmin, vmax=vmax, mode=mode,
-                beta_alpha=_float_from_spec(spec.get("alpha", "0.2"), 0.2),
-                beta_beta=_float_from_spec(spec.get("beta", "0.2"), 0.2),
+                rng_for_key(tf_key), K=1, d=d, vmin=vmin, vmax=vmax, mode=mode,
+                beta_alpha=_float_from_spec(eff_spec.get("alpha", "0.2"), 0.2),
+                beta_beta=_float_from_spec(eff_spec.get("beta", "0.2"), 0.2),
             )
-            params[pname] = arr.reshape(-1)
+            vec = arr.reshape(-1)
+            if not np.all(np.isfinite(vec)):
+                raise ValueError(f"Transform '{transform['name']}' parameter '{pname}' produced non-finite values.")
+            params[pname] = vec
             if sign == "plus" and base in coupled:
                 minus = f"{base}_minus"
                 if coupled.get(base, True):
                     params[minus] = params[pname].copy()
                 else:
+                    tf_minus_key = f"tf{i}:{minus}"
+                    eff_m_spec = (copies.get(tf_minus_key) or {}).get("spec") or spec
                     arr = sample_transform_inner_param(
-                        rng_for_key(f"tf{i}:{minus}"), K=1, d=d,
-                        vmin=vmin, vmax=vmax, mode=mode,
-                        beta_alpha=_float_from_spec(spec.get("alpha", "0.2"), 0.2),
-                        beta_beta=_float_from_spec(spec.get("beta", "0.2"), 0.2),
+                        rng_for_key(tf_minus_key), K=1, d=d,
+                        vmin=_float_from_spec(eff_m_spec.get("vmin", "0"), 0.0),
+                        vmax=_float_from_spec(eff_m_spec.get("vmax", "0"), 0.0),
+                        mode=int(eff_m_spec.get("mode", 1)),
+                        beta_alpha=_float_from_spec(eff_m_spec.get("alpha", "0.2"), 0.2),
+                        beta_beta=_float_from_spec(eff_m_spec.get("beta", "0.2"), 0.2),
                     )
-                    params[minus] = arr.reshape(-1)
+                    vec_m = arr.reshape(-1)
+                    if not np.all(np.isfinite(vec_m)):
+                        raise ValueError(f"Transform '{transform['name']}' parameter '{minus}' produced non-finite values.")
+                    params[minus] = vec_m
         for pname, spec in transform["scalar"].items():
-            params[pname] = _draw_scalar(spec, rng_for_key(f"tf{i}:{pname}"))
+            val = _draw_scalar(spec, rng_for_key(f"tf{i}:{pname}"))
+            if transform["name"] == "wavelet_mod" and pname == "eta" and val <= 0.0:
+                raise ValueError(f"Transform 'wavelet_mod' requires eta > 0, got {val}.")
+            params[pname] = val
         out.append({"name": transform["name"], "params": params})
     return out

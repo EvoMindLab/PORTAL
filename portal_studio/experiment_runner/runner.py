@@ -19,6 +19,7 @@ to:
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -48,6 +49,7 @@ class RunUnit:
     fe_budget: int
     realization_type: str = "none"
     realization_base_seed: int | str = "train"
+    cancel_flag_path: str | None = None
 
 
 def execute_run(unit: RunUnit, composite: dict[str, Any],
@@ -59,7 +61,24 @@ def execute_run(unit: RunUnit, composite: dict[str, Any],
     worker; SQLite's file lock serialises concurrent writers.
     """
     # Import lazily so worker cold-start stays minimal — no Qt, no GUI.
-    from portal_studio.algorithms.runner import run_solver_on_instance
+    from portal_studio.algorithms.runner import RunCanceled, run_solver_on_instance
+
+    cancel_flag = unit.cancel_flag_path
+    progress_cb = None
+    if cancel_flag:
+        if os.path.exists(cancel_flag):
+            raise RunCanceled("canceled by user")
+        calls = 0
+
+        def _check_cancel(_fe: int, _max_fe: int) -> None:
+            nonlocal calls
+            calls += 1
+            if calls >= 25:
+                calls = 0
+                if os.path.exists(cancel_flag):
+                    raise RunCanceled("canceled by user")
+
+        progress_cb = _check_cancel
 
     result = run_solver_on_instance(
         instance=composite,
@@ -70,24 +89,43 @@ def execute_run(unit: RunUnit, composite: dict[str, Any],
         realization_type=unit.realization_type,
         realization_base_seed=unit.realization_base_seed,
         realization_sample_id=int(unit.run_index) + 1,
+        progress=progress_cb,
+        record_positions=False,
     )
+    if cancel_flag and os.path.exists(cancel_flag):
+        raise RunCanceled("canceled by user")
 
-    # Translate the RecordingProblem tape into a downsampled best-so-far
+    # Translate the recorded best-so-far history into a downsampled
     # convergence curve.
-    tape = result.problem.tape
-    fe_counts = [frame.fe_count for frame in tape]
-    best_seen = [frame.best_f for frame in tape]
+    problem = result.problem
+    tape = problem.tape
+    if tape:
+        fe_counts = [frame.fe_count for frame in tape]
+        best_seen = [frame.best_f for frame in tape]
+        final_best_f = float(tape[-1].best_f)
+        fe_used = int(tape[-1].fe_count)
+        fitness_batches = (
+            [frame.fitnesses for frame in tape]
+            if all(hasattr(frame, 'fitnesses') for frame in tape) else None
+        )
+    elif hasattr(problem, 'best_so_far_history'):
+        fe_counts, best_seen = problem.best_so_far_history()
+        final_best_f = float(best_seen[-1]) if best_seen else float("inf")
+        fe_used = int(fe_counts[-1]) if fe_counts else 0
+        fitness_batches = None
+    else:
+        fe_counts, best_seen = [], []
+        final_best_f = float("inf")
+        fe_used = 0
+        fitness_batches = None
 
     # Absolute minimization error vs the known global optimum. PORTAL problems
     # should not beat F*, but abs() matches the paper scripts and keeps plots
     # and statistics nonnegative if numerical noise crosses it.
-    final_best_f = float(tape[-1].best_f) if tape else float("inf")
     global_opt = float(result.global_optimum)
     final_error = abs(final_best_f - global_opt)
     if not np.isfinite(final_error):
         raise ValueError('The run produced no finite final error; it cannot be stored as successful.')
-    fitness_batches = ([frame.fitnesses for frame in tape]
-                       if all(hasattr(frame, 'fitnesses') for frame in tape) else None)
     # Recover exact within-batch best values on a budget-based common grid.
     # Keep the actual stopping point too; readers carry it forward afterwards.
     grid = checkpoint_grid(unit.fe_budget)
@@ -119,7 +157,7 @@ def execute_run(unit: RunUnit, composite: dict[str, Any],
         run_index=unit.run_index,
         seed=unit.seed,
         final_error=final_error,
-        fe_used=int(tape[-1].fe_count) if tape else 0,
+        fe_used=fe_used,
         trace_fe=fe_ckpt,
         trace_best=best_err_ckpt,
         performance_checkpoints=performance_checkpoints,

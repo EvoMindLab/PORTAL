@@ -11,9 +11,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 import importlib.util
 import inspect
+import logging
 import os
 import sys
 from typing import Dict, List, Tuple, Type
+
+_LOG = logging.getLogger(__name__)
 
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _ALG_DIR = os.path.join(_REPO, "algorithms")
@@ -22,6 +25,13 @@ for p in (_REPO, _ALG_DIR):
         sys.path.insert(0, p)
 
 from base_algorithm import BaseAlgorithm                          # noqa: E402
+_BASE_CLASSES: Tuple[type, ...] = (BaseAlgorithm,)
+try:
+    from algorithms.base_algorithm import BaseAlgorithm as _PkgBaseAlgorithm  # noqa: E402
+    if _PkgBaseAlgorithm is not BaseAlgorithm:
+        _BASE_CLASSES = (BaseAlgorithm, _PkgBaseAlgorithm)
+except Exception:
+    pass
 from portal_studio.algorithms.niapy_catalog import (              # noqa: E402
     NIAPY_ALGORITHMS,
     get_niapy_version,
@@ -70,7 +80,7 @@ def _load_wrapper(path: str) -> Tuple[type, ...]:
     spec.loader.exec_module(mod)
     return tuple(
         obj for _name, obj in inspect.getmembers(mod, inspect.isclass)
-        if issubclass(obj, BaseAlgorithm) and obj is not BaseAlgorithm
+        if issubclass(obj, _BASE_CLASSES) and obj not in _BASE_CLASSES
         and obj.__module__ == modname
     )
 
@@ -80,7 +90,7 @@ def _discover() -> "Dict[str, Type]":
     DISCOVERY_SKIPPED.clear()
     REGISTERED_PACKAGE_SPECS.clear()
     for fname in sorted(os.listdir(_ALG_DIR)):
-        if not fname.endswith(".py") or fname in _SKIP_FILES:
+        if not fname.endswith(".py") or fname in _SKIP_FILES or fname.startswith("_"):
             continue
         display = _DISPLAY_OVERRIDES.get(fname, os.path.splitext(fname)[0])
         try:
@@ -89,8 +99,17 @@ def _discover() -> "Dict[str, Type]":
             DISCOVERY_SKIPPED.append(f"{fname} ({type(exc).__name__}: {exc})")
             continue
         if not wrappers:
-            DISCOVERY_SKIPPED.append(f"{fname} (no BaseAlgorithm subclass)")
+            # Helper modules in algorithms/ that do not define a BaseAlgorithm
+            # subclass are skipped cleanly, matching CLI discovery.
             continue
+        if len(wrappers) > 1:
+            _LOG.warning(
+                "algorithms/%s defines %d BaseAlgorithm subclasses (%s); using %s.",
+                fname,
+                len(wrappers),
+                ", ".join(w.__name__ for w in wrappers),
+                wrappers[0].__name__,
+            )
         found[display] = wrappers[0]
     for display, spec in NIAPY_ALGORITHMS.items():
         if display in found:

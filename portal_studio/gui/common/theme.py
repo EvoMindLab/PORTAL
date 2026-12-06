@@ -76,12 +76,16 @@ PARAM_TABLE_TINTS: dict[str, str] = {
 }
 
 CHECKBOX_CHECKMARK = Path(__file__).resolve().parent.parent / "assets" / "checkbox-check.svg"
+SPIN_UP_ARROW = Path(__file__).resolve().parent.parent / "assets" / "spin-up.svg"
+SPIN_DOWN_ARROW = Path(__file__).resolve().parent.parent / "assets" / "spin-down.svg"
 
 
 # --- Stylesheet builder ------------------------------------------------------
 def build_qss(p: dict[str, str]) -> str:
     """Return a complete application-wide Qt stylesheet for palette ``p``."""
     checkbox_checkmark = CHECKBOX_CHECKMARK.as_posix()
+    spin_up_arrow = SPIN_UP_ARROW.as_posix()
+    spin_down_arrow = SPIN_DOWN_ARROW.as_posix()
     return f"""
     QWidget {{
         background: {p['bg']};
@@ -238,12 +242,59 @@ def build_qss(p: dict[str, str]) -> str:
         padding: 3px 6px;
         color: {p['text']};
     }}
+    QComboBox {{
+        padding-right: 22px;
+    }}
+    QComboBox::drop-down {{
+        subcontrol-origin: padding;
+        subcontrol-position: top right;
+        width: 20px;
+        border: none;
+    }}
+    QComboBox::down-arrow {{
+        image: url("{spin_down_arrow}");
+        width: 10px;
+        height: 10px;
+    }}
     QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus, QLineEdit:focus {{
         border-color: {p['accent']};
+    }}
+    QSpinBox::up-button, QDoubleSpinBox::up-button {{
+        subcontrol-origin: border;
+        subcontrol-position: top right;
+        width: 18px;
+        border-left: 1px solid {p['border_soft']};
+        border-bottom: 1px solid {p['border_soft']};
+        border-top-right-radius: 4px;
+        background: {p['bg']};
+    }}
+    QSpinBox::down-button, QDoubleSpinBox::down-button {{
+        subcontrol-origin: border;
+        subcontrol-position: bottom right;
+        width: 18px;
+        border-left: 1px solid {p['border_soft']};
+        border-bottom-right-radius: 4px;
+        background: {p['bg']};
+    }}
+    QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+    QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
+        background: {p['accent_soft']};
+    }}
+    QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+        image: url("{spin_up_arrow}");
+        width: 9px;
+        height: 9px;
+    }}
+    QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+        image: url("{spin_down_arrow}");
+        width: 9px;
+        height: 9px;
     }}
     QCheckBox {{ color: {p['text']}; padding: 4px 0; background: transparent; }}
     QCheckBox::indicator {{
         width: 14px; height: 14px;
+        min-width: 14px; max-width: 14px;
+        min-height: 14px; max-height: 14px;
         border: 1.5px solid {p['border']};
         border-radius: 3px;
         background: {p['surface']};
@@ -253,16 +304,23 @@ def build_qss(p: dict[str, str]) -> str:
         border-color: {p['accent']};
         image: url("{checkbox_checkmark}");
     }}
-    QRadioButton {{ color: {p['text']}; padding: 4px 0; background: transparent; }}
+    QRadioButton {{ color: {p['text']}; padding: 4px 0; background: transparent; spacing: 6px; }}
     QRadioButton::indicator {{
         width: 14px; height: 14px;
+        min-width: 14px; max-width: 14px;
+        min-height: 14px; max-height: 14px;
         border: 1.5px solid {p['border']};
         border-radius: 7px;
         background: {p['surface']};
     }}
     QRadioButton::indicator:checked {{
-        background: {p['accent']};
-        border-color: {p['accent']};
+        background: qradialgradient(
+            cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
+            stop:0 #ffffff, stop:0.38 #ffffff,
+            stop:0.46 {p['accent']}, stop:1 {p['accent']}
+        );
+        border: 1.5px solid {p['accent']};
+        border-radius: 7px;
     }}
 
     /* Lists / trees --------------------------------------------------------*/

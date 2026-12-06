@@ -104,7 +104,42 @@ def test_parallel_trace_aggregation_keeps_every_sample(tmp_path):
     assert len(rows) == 201
     with sqlite3.connect(tmp_path / "trend.sqlite") as cx:
         assert cx.execute("SELECT MAX(fe) FROM trends").fetchone()[0] == _record().fe_used
-    for mean, squared_deviations, samples in rows:
+    expected_se = float(np.std(values, ddof=1) / np.sqrt(count))
+    for mean, se, samples in rows:
         assert samples == count
         assert mean == pytest.approx(values.mean())
-        assert squared_deviations == pytest.approx(np.sum((values - values.mean()) ** 2))
+        assert se == pytest.approx(expected_se)
+
+
+def test_load_trend_supports_legacy_m2_and_standard_error_formats(tmp_path):
+    store = ResultStore(tmp_path)
+    store.ensure_schema()
+    # Drop raw_traces/raw_trace_runs so load_trend exercises the trend.sqlite fallback path.
+    with sqlite3.connect(tmp_path / "summary.sqlite") as cx:
+        cx.execute("DROP TABLE raw_traces")
+        cx.execute("DROP TABLE raw_trace_runs")
+    values = np.array([2.0, 4.0, 6.0], dtype=float)
+    m2 = float(np.sum((values - values.mean()) ** 2))
+    expected_se = float(np.std(values, ddof=1) / np.sqrt(len(values)))
+
+    # Legacy trend.sqlite (no meta table, M2 stored in stderr column)
+    with sqlite3.connect(tmp_path / "trend.sqlite") as cx:
+        cx.execute("DROP TABLE IF EXISTS meta")
+        cx.execute("DELETE FROM trends")
+        cx.execute(
+            "INSERT INTO trends VALUES (?, ?, ?, ?, ?, ?)",
+            ("legacy::PSO", "best_so_far", 10, float(values.mean()), m2, len(values)),
+        )
+    legacy = store.load_trend("legacy::PSO", "best_so_far")
+    assert legacy["stderr"][0] == pytest.approx(expected_se)
+
+    # Current trend.sqlite (meta stderr_semantics='standard_error')
+    with sqlite3.connect(tmp_path / "trend.sqlite") as cx:
+        cx.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        cx.execute("INSERT INTO meta VALUES ('stderr_semantics', '\"standard_error\"')")
+        cx.execute(
+            "INSERT INTO trends VALUES (?, ?, ?, ?, ?, ?)",
+            ("current::PSO", "best_so_far", 10, float(values.mean()), expected_se, len(values)),
+        )
+    current = store.load_trend("current::PSO", "best_so_far")
+    assert current["stderr"][0] == pytest.approx(expected_se)

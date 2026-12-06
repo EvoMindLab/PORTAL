@@ -4,6 +4,7 @@ solver/instance pairing. EducationTab composes one of these (single mode) or two
 """
 from __future__ import annotations
 
+import math
 from functools import lru_cache
 from typing import Optional
 
@@ -70,6 +71,7 @@ class EducationSide:
         self._contour_home_limits = None
         self._error_home_limits = None
         self._param_widgets: dict = {}
+        self._param_specs: dict = {}
         self._playback_particle_window = 1
         self._budget_user_edited = False
         self._syncing_budget = False
@@ -179,14 +181,14 @@ class EducationSide:
         self.problem_help_btn = instance_section.help_btn
         iv = instance_section.body
         row = QHBoxLayout()
-        lbl = QLabel("Problem instance:"); lbl.setFixedWidth(110)
+        lbl = QLabel("Problem instance:"); lbl.setFixedWidth(122)
         row.addWidget(lbl)
         self.source_combo = NoWheelComboBox()
         row.addWidget(self.source_combo, stretch=1)
         iv.addLayout(row)
 
         asrow = QHBoxLayout()
-        aslbl = QLabel("Source:"); aslbl.setFixedWidth(110)
+        aslbl = QLabel("Source:"); aslbl.setFixedWidth(122)
         asrow.addWidget(aslbl)
         self.algorithm_source_combo = NoWheelComboBox()
         self.algorithm_source_combo.addItems(list_algorithm_sources())
@@ -197,12 +199,21 @@ class EducationSide:
         iv.addLayout(asrow)
 
         arow = QHBoxLayout()
-        albl = QLabel("Algorithm:"); albl.setFixedWidth(110)
+        albl = QLabel("Algorithm:"); albl.setFixedWidth(122)
         arow.addWidget(albl)
         self.algorithm_combo = NoWheelComboBox()
         self._refresh_algorithm_combo()
         arow.addWidget(self.algorithm_combo, stretch=1)
         iv.addLayout(arow)
+
+        self._source_warning_label = QLabel("")
+        self._source_warning_label.setWordWrap(True)
+        self._source_warning_label.setStyleSheet(
+            "color: #92400e; background: #fef3c7; border: 1px solid #f59e0b;"
+            " border-radius: 6px; padding: 5px 8px; font-size: 9pt;"
+        )
+        self._source_warning_label.setVisible(False)
+        iv.addWidget(self._source_warning_label)
         cv.addWidget(instance_section)
 
         # Hairline divider between the two sub-sections so the single card still
@@ -222,7 +233,7 @@ class EducationSide:
         self.param_card.setStyleSheet(
             "QFrame#educationParamGrid { background: transparent; border: none; }")
         self.param_card.setSizePolicy(QSizePolicy.Policy.Preferred,
-                                      QSizePolicy.Policy.Maximum)
+                                      QSizePolicy.Policy.Minimum)
         self.param_layout = QGridLayout(self.param_card)
         self.param_layout.setContentsMargins(0, 0, 0, 0)
         self.param_layout.setHorizontalSpacing(8)
@@ -377,6 +388,23 @@ class EducationSide:
         self.error_canvas.draw_idle()
 
     # --------------------------------------------------------------- instances
+    def _source_fingerprint(self) -> Optional[str]:
+        import json
+        try:
+            inst = self.resolve_instance()
+        except Exception:  # noqa: BLE001
+            return None
+        if inst is None:
+            return None
+        try:
+            return json.dumps(
+                inst,
+                sort_keys=True,
+                default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o),
+            )
+        except Exception:  # noqa: BLE001
+            return None
+
     def refresh_sources(self) -> None:
         prev = self.source_combo.currentData()
         self.source_combo.blockSignals(True)
@@ -395,15 +423,25 @@ class EducationSide:
                     break
         self.source_combo.blockSignals(False)
         self._sync_default_budget()
-        self._on_source_changed()
+        source_changed = self.source_combo.currentData() != prev
+        self._on_source_changed(force_rebuild_params=source_changed)
 
-    def _on_source_changed(self) -> None:
-        if self.tape is not None and self.source_combo.currentData() != self.tape_source:
+    def _on_source_changed(self, *_args, force_rebuild_params: bool = True) -> None:
+        current_fp = self._source_fingerprint()
+        tape_fp = getattr(self, "_tape_fingerprint", None)
+        if self.tape is not None and (
+            self.source_combo.currentData() != self.tape_source
+            or (tape_fp is not None and current_fp != tape_fp)
+        ):
             self.clear_run()
         self._sync_default_budget()
         self.render_contour()
-        # pop_size defaults track the instance dimension, so refresh the panel.
-        self.rebuild_param_panel()
+        if self.tape is not None and 0 <= self.current_frame < len(self.tape):
+            self.draw_at_fe(self.tape[self.current_frame].fe_count)
+        # pop_size defaults track the instance dimension; preserve edited params
+        # across tab switches when the active source did not change.
+        if force_rebuild_params or not getattr(self, "_param_widgets", None):
+            self.rebuild_param_panel()
 
     def resolve_instance(self) -> Optional[dict]:
         data = self.source_combo.currentData()
@@ -439,8 +477,31 @@ class EducationSide:
         if hasattr(self, "param_layout"):
             self.rebuild_param_panel()
 
+    def missing_source_package(self) -> Optional[str]:
+        source = self._current_source() or "PORTAL"
+        if source in ("NIAPY", "PYMOO") and get_source_version(source) is None:
+            return source.lower()
+        return None
+
+    def _update_source_warning(self) -> None:
+        if not hasattr(self, "_source_warning_label"):
+            return
+        pkg = self.missing_source_package()
+        if pkg:
+            self._source_warning_label.setText(
+                f"Optional package '{pkg}' is not installed. Install it "
+                f"(pip install {pkg}) or choose another Source."
+            )
+            self._source_warning_label.setVisible(True)
+        else:
+            self._source_warning_label.setVisible(False)
+
     def _on_algorithm_source_changed(self, _index: int) -> None:
+        self._update_source_warning()
         self._refresh_algorithm_combo()
+
+    def set_comparison_mode(self, on: bool) -> None:
+        self._comparison_mode = bool(on)
 
     def _set_algorithm_combo_full_name_tooltips(self) -> None:
         for index in range(self.algorithm_combo.count()):
@@ -469,39 +530,46 @@ class EducationSide:
     def rebuild_param_panel(self) -> None:
         while self.param_layout.count():
             item = self.param_layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
         self._param_widgets = {}
+        self._param_specs = {}
         solver = self.algorithm_combo.currentText()
         specs = get_solver_params(solver)
-        d = self._current_dimension()
         visible = []
         for spec in specs.values():
-            # Auto (no-default) parameters other than pop_size are computed by
-            # the algorithm itself from the problem (dimension/bounds); they are
-            # not exposed for editing.
-            if spec.default is None and spec.name != "pop_size":
+            # Keep auto-only internal parameters (default=None) with the solver,
+            # while exposing pop_size, explicitly described parameters, and any
+            # required parameter. Leaving an "auto" field blank omits it so the
+            # solver's own __init__ default runs (matching the CLI runner).
+            if (spec.default is None and spec.name != "pop_size"
+                    and not spec.has_ui_metadata and not spec.required):
                 continue
-            # pop_size: pre-fill the same dimension-based value the solver would
-            # choose when left blank (see algorithms/*.py), still editable.
-            if spec.name == "pop_size" and spec.default is None and d is not None:
-                spec.default = self._auto_pop_size(solver, d)
-                spec.kind = "int"
             visible.append(spec)
         if not visible:
             self.param_layout.addWidget(
                 QLabel("This solver has no configurable parameters."), 0, 0, 1, 3)
-            return
-        for row, spec in enumerate(visible):
-            label = QLabel(spec.name)
-            label.setToolTip(spec.tooltip)
-            self.param_layout.addWidget(label, row, 0)
-            widget = self._make_param_widget(spec)
-            widget.setToolTip(spec.tooltip)
-            if not isinstance(widget, QCheckBox):
-                widget.setFixedWidth(90)
-            self.param_layout.addWidget(widget, row, 1)
-            self._param_widgets[spec.name] = (spec.kind, widget)
+        else:
+            for row, spec in enumerate(visible):
+                label = QLabel(spec.name)
+                label.setToolTip(spec.tooltip)
+                self.param_layout.addWidget(label, row, 0)
+                widget = self._make_param_widget(spec)
+                widget.setToolTip(spec.tooltip)
+                if not isinstance(widget, QCheckBox):
+                    widget.setFixedWidth(90)
+                self.param_layout.addWidget(widget, row, 1)
+                self._param_widgets[spec.name] = (spec.kind, widget)
+                self._param_specs[spec.name] = spec
+        self.param_layout.activate()
+        self.param_card.adjustSize()
+        self.param_card.updateGeometry()
+        if hasattr(self, "controls"):
+            self.controls.adjustSize()
+            self.controls.updateGeometry()
 
     def _current_dimension(self) -> Optional[int]:
         """Dimension d of the currently selected instance, or None."""
@@ -546,7 +614,7 @@ class EducationSide:
     def _make_param_widget(self, spec) -> QWidget:
         if spec.default is None:
             w = QLineEdit()
-            w.setPlaceholderText("auto")
+            w.setPlaceholderText("required" if getattr(spec, "required", False) else "auto")
             return w
         if spec.kind == "bool":
             w = QCheckBox()
@@ -558,14 +626,19 @@ class EducationSide:
             if spec.default is not None:
                 w.setCurrentText(str(spec.default))
             return w
+        if spec.kind == "str":
+            w = QLineEdit()
+            w.setText(str(spec.default))
+            return w
         if spec.kind == "int":
             w = NoWheelSpinBox()
             w.setButtonSymbols(_NO_BUTTONS)
-            w.setRange(int(spec.min) if spec.min is not None else 0,
-                       int(spec.max) if spec.max is not None else 1_000_000)
+            default_int = int(spec.default)
+            min_val = int(spec.min) if spec.min is not None else min(0, default_int - 1000)
+            max_val = int(spec.max) if spec.max is not None else max(1_000_000, default_int + 1000)
+            w.setRange(min_val, max_val)
             w.setSingleStep(int(spec.step) if spec.step else 1)
-            if spec.default is not None:
-                w.setValue(int(spec.default))
+            w.setValue(default_int)
             return w
         if spec.min is not None and spec.max is not None:
             w = NoWheelDoubleSpinBox()
@@ -585,11 +658,25 @@ class EducationSide:
     def collect_params(self) -> dict:
         params: dict = {}
         for name, (kind, widget) in self._param_widgets.items():
+            spec = self._param_specs.get(name)
             if isinstance(widget, QLineEdit):
                 text = widget.text().strip()
                 if not text:
+                    if spec is not None and getattr(spec, "required", False):
+                        raise ValueError(f"Parameter '{name}' is required.")
                     continue
-                params[name] = int(float(text)) if kind == "int" else float(text)
+                if kind == "str":
+                    params[name] = text
+                    continue
+                raw = float(text)
+                if not math.isfinite(raw):
+                    raise ValueError(f"Parameter '{name}' must be finite.")
+                if kind == "int":
+                    if not raw.is_integer():
+                        raise ValueError(f"Parameter '{name}' must be an integer.")
+                    params[name] = int(raw)
+                else:
+                    params[name] = raw
             elif kind == "bool":
                 params[name] = bool(widget.isChecked())
             elif kind == "choice":
@@ -600,12 +687,16 @@ class EducationSide:
                 params[name] = float(widget.value())
         return params
 
-    @staticmethod
-    def _particle_window_from_params(params: dict) -> int:
-        try:
-            return max(1, int(params.get("pop_size", 1)))
-        except (TypeError, ValueError):
-            return 1
+    def _particle_window_from_params(self, params: dict) -> int:
+        if "pop_size" in params:
+            try:
+                return max(1, int(params["pop_size"]))
+            except (TypeError, ValueError):
+                return 1
+        d = self._current_dimension()
+        if d is not None and "pop_size" in self._param_widgets:
+            return max(1, self._auto_pop_size(self.algorithm_combo.currentText(), d))
+        return 1
 
     # ----------------------------------------------------------------- contour
     def render_contour(self) -> None:
@@ -638,7 +729,10 @@ class EducationSide:
         ).reshape(Xg.shape)
         ax.contour(Xg, Yg, Z, levels=25, cmap="jet")
         ax.set_aspect("equal")
-        ax.set_title(self.source_combo.currentText())
+        title = self.source_combo.currentText()
+        if getattr(self, "_comparison_mode", False):
+            title = f"{self._title} — {title}"
+        ax.set_title(title)
         ax.set_xlabel("x1"); ax.set_ylabel("x2")
         style_compact_axes(ax)
         self.contour_ax = ax
@@ -702,6 +796,7 @@ class EducationSide:
         self.tape = result["tape"]
         self.global_optimum = result["global_optimum"]
         self.tape_source = result.get("tape_source", self.source_combo.currentData())
+        self._tape_fingerprint = self._source_fingerprint()
         self._playback_particle_window = int(
             result.get("playback_particle_window", 1) or 1
         )
@@ -714,6 +809,7 @@ class EducationSide:
         self.tape = None
         self.global_optimum = None
         self.tape_source = None
+        self._tape_fingerprint = None
         self._playback_particle_window = 1
         self.current_frame = 0
         self.render_contour()
@@ -790,11 +886,17 @@ class EducationSide:
         window = max(1, int(self._playback_particle_window or 1))
         if len(positions) != 1 or window == 1:
             return positions
-        start = max(0, int(frame_index) - window + 1)
-        chunks = [
-            np.asarray(f.positions, dtype=float).reshape(-1, 2)
-            for f in self.tape[start:int(frame_index) + 1]
-        ]
+        # Group consecutive single-point frames for scalar-evaluating solvers,
+        # stopping at any multi-point batch frame.
+        chunks = [positions]
+        idx = int(frame_index) - 1
+        while idx >= 0 and len(chunks) < window:
+            prev = np.asarray(self.tape[idx].positions, dtype=float).reshape(-1, 2)
+            if len(prev) != 1:
+                break
+            chunks.append(prev)
+            idx -= 1
+        chunks.reverse()
         return np.vstack(chunks)
 
     def draw_at_fe(self, fe: int) -> None:
@@ -806,12 +908,12 @@ class EducationSide:
         self._safe_remove(self._particles)
         self._particles = self.contour_ax.scatter(
             positions[:, 0], positions[:, 1],
-            c="limegreen", edgecolors="black", linewidths=0.4, s=40, zorder=5)
+            c="limegreen", edgecolors="black", linewidths=0.4, s=40, zorder=6)
         if frame.best_x is not None:
             self._safe_remove(self._best_marker)
             self._best_marker = self.contour_ax.scatter(
                 [frame.best_x[0]], [frame.best_x[1]],
-                marker="*", c="red", s=180, zorder=6)
+                marker="*", c="red", s=180, zorder=5)
         self.contour_canvas.draw_idle()
         self._move_error_marker_to(fe)
         self.update_fitness_readout()
@@ -830,26 +932,49 @@ class EducationSide:
         fes = [f.fe_count for f in self.tape]
         errs = [abs(float(f.best_f) - self.global_optimum) for f in self.tape]
         ax.plot(fes, errs, color="#2e86ab", linewidth=1.5)
-        ax.set_yscale("symlog")
-        ax.set_title("Convergence")
+        thr = self.acceptance_threshold()
+        linthresh = max(min(thr * 0.1, 1e-10), 1e-15) if (thr is not None and thr > 0) else 1e-10
+        ax.set_yscale("symlog", linthresh=linthresh)
+        ax.set_ylim(bottom=0.0)
+        is_cmp = bool(getattr(self, "_comparison_mode", False))
+        err_title = (
+            f"{self._title} — Convergence"
+            if is_cmp
+            else "Convergence"
+        )
+        ax.set_title(err_title, pad=16 if is_cmp else 18)
         ax.set_xlabel("Fitness Evaluation")
         ax.set_ylabel("Current Error")
         style_compact_axes(ax)
         ax.grid(True)
-        # Choose approximately five FE ticks based on the evaluation budget.
-        from matplotlib.ticker import FuncFormatter, MultipleLocator
-        step = self._nice_fe_step(fes[-1])
+        # Choose approximately five FE ticks based on the shared evaluation budget
+        # so early-stopping solvers stay aligned on the same scale in comparison mode.
+        from matplotlib.ticker import FuncFormatter, MultipleLocator, SymmetricalLogLocator
+        y_locator = SymmetricalLogLocator(linthresh=linthresh, base=10)
+        y_locator.numticks = 5 if is_cmp else 7
+        ax.yaxis.set_major_locator(y_locator)
+        x_max = max(fes[-1], int(self.budget_spin.value()))
+        ax.set_xlim(0, x_max)
+        step = self._nice_fe_step(x_max)
         ax.xaxis.set_major_locator(MultipleLocator(step))
         ax.xaxis.set_major_formatter(FuncFormatter(self._fmt_fe))
 
         # Faint vertical reference line at each FE checkpoint (one per tick step).
-        for cp in range(step, fes[-1] + 1, step):
+        for cp in range(step, x_max + 1, step):
             ax.axvline(cp, color="#b0b7c3", linestyle=":", linewidth=0.8, zorder=0)
         # Acceptance threshold: error below this line counts as 'solved'.
-        thr = self.acceptance_threshold()
         ax.axhline(thr, color="#2eb872", linestyle="--", linewidth=1.0,
                    label=f"acceptance ({thr:g})")
-        ax.legend(loc="upper right", fontsize=8)
+        # Place legend neatly above the axes so it never overlaps y-axis ticks
+        # or the convergence curve in compact Comparison mode panels or PDF exports.
+        ax.legend(
+            loc="lower center",
+            bbox_to_anchor=(0.5, 1.005),
+            frameon=False,
+            fontsize=7.5 if is_cmp else 8.0,
+            handlelength=1.8,
+            borderaxespad=0.0,
+        )
 
         self._error_marker = ax.axvline(fes[0], color="red", linewidth=1.0, alpha=0.8)
         self._error_home_limits = self._capture_axes_limits(ax)

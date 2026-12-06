@@ -1451,6 +1451,12 @@ class ComponentEditorWidget(QWidget):  # pragma: no cover - UI exercised manuall
                     self.controller.state.components.pop(row)
                 except Exception:
                     pass
+                if self.editing_component_idx == row:
+                    self.editing_component_idx = None
+                    self.btn_update_component.setVisible(False)
+                    self.btn_add_component.setVisible(True)
+                elif self.editing_component_idx is not None and self.editing_component_idx > row:
+                    self.editing_component_idx -= 1
                 self._refresh_component_table()
 
     def _on_edit_component_row(self, row: int) -> None:
@@ -1464,7 +1470,9 @@ class ComponentEditorWidget(QWidget):  # pragma: no cover - UI exercised manuall
         self.btn_add_component.setVisible(False)
 
         cfg = comps[row]
-        baseline = str(cfg.get("baseline", "A"))
+        baseline = str(cfg.get("baseline", "A")).strip().upper()
+        if baseline not in ("A", "B"):
+            baseline = "A"
         self.baseline_combo.setCurrentText(baseline)
         self.rotation_spin.set_degrees(float(cfg.get("rotation_deg", 0.0)))
         neutral = dict(cfg.get("neutralize", {}))
@@ -1481,7 +1489,8 @@ class ComponentEditorWidget(QWidget):  # pragma: no cover - UI exercised manuall
             self.p_plus_x.setValue(float(pp[0])); self.p_plus_y.setValue(float(pp[1]))
             self.p_minus_x.setValue(float(pm[0])); self.p_minus_y.setValue(float(pm[1]))
         else:
-            self.p_single.setValue(float(p.get("p_single", 1.0)))
+            ps = p.get("p_single", 1.0)
+            self.p_single.setValue(float(ps if ps is not None else 1.0))
         # Load transforms into list UI
         t_seq = list(cfg.get("T_seq", []))
         self.controller.state.T_seq = t_seq

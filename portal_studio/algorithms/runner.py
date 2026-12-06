@@ -45,6 +45,7 @@ def run_solver_on_instance(*, instance: dict, solver_name: str,
                            realization_base_seed="train",
                            realization_sample_id: int = 1,
                            progress: Callable[[int, int], None] | None = None,
+                           record_positions: bool = True,
                            ) -> RunResult:
     if solver_name not in SOLVERS:
         raise KeyError(f"Unknown solver: {solver_name!r}; have {list(SOLVERS)}")
@@ -56,7 +57,8 @@ def run_solver_on_instance(*, instance: dict, solver_name: str,
                                    realization_type=realization_type,
                                    realization_base_seed=realization_base_seed,
                                    realization_sample_id=int(realization_sample_id),
-                                   progress_callback=progress)
+                                   progress_callback=progress,
+                                   record_positions=record_positions)
         # Check the actual realised instance, including Type 2 coordinate
         # relabelling, before any solver evaluates it or an optimum is used.
         validate_centres_in_domain(problem.instance)
