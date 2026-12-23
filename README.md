@@ -11,6 +11,7 @@
 [![348 benchmark recipes](https://img.shields.io/badge/recipes-348-E69F00?style=flat-square)](#catalog-and-ready-to-use-suites)
 [![Suites: S50, S20, and 30+30](https://img.shields.io/badge/suites-S50%20%7C%20S20%20%7C%2030%2B30-E69F00?style=flat-square)](#catalog-and-ready-to-use-suites)
 [![arXiv Part I: 2512.00288](https://img.shields.io/badge/arXiv%20Part%20I-2512.00288-B31B1B?style=flat-square)](https://arxiv.org/abs/2512.00288)
+[![arXiv Part II: 2612.35921](https://img.shields.io/badge/arXiv%20Part%20II-2612.35921-B31B1B?style=flat-square)](https://arxiv.org/abs/2612.35921)
 
 PORTAL constructs continuous black-box optimization problems from explicit,
 reusable recipes. Its controls cover component geometry, conditioning,
@@ -20,12 +21,31 @@ and education, or use the Python interfaces and configurable runners.
 
 Repository: <https://github.com/EvoMindLab/PORTAL>
 
+**Documents**
+
+- **Part I:** [A Controllable Landscape Generation Framework for Continuous Optimization](https://arxiv.org/abs/2512.00288)
+- **Part II:** [Systematic Benchmark Suite Construction and Experimental Use](https://arxiv.org/abs/2612.35921)
+- **User manual:** [PORTAL Studio User Manual](Documentation/UserManual.pdf)
+
 ## News
 
+- **December 23, 2026:** [PORTAL Part II](https://arxiv.org/abs/2612.35921) is now
+  available on arXiv, presenting systematic benchmark-suite construction and
+  experimental use with PORTAL.
 - **November 3, 2026:** Released **v2.0.0**
   ([release notes](https://github.com/EvoMindLab/PORTAL/releases/tag/v2.0.0)),
   featuring PORTAL Studio, end-to-end suite-construction and dataset-augmentation
   runners, and the public recipe catalog and curated benchmark suites.
+- **2026:** The dynamic version of PORTAL,
+  [DynPORTAL](https://doi.org/10.1145/3795101.3805336), is now available in the
+  [EDOLAB Python platform](https://github.com/EvoMindLab/EDOLAB/tree/main/PythonVersion).
+  It provides configurable landscape changes for evaluating how algorithms
+  adapt to dynamic optimization problems. The DynPORTAL paper was published
+  at GECCO 2026.
+- **2026:** A constrained version of PORTAL,
+  [CV-PORTAL](https://doi.org/10.1145/3795101.3805429), was published at GECCO 2026.
+  It supports the construction of constrained optimization benchmarks with
+  direct control over feasible regions.
 
 ## Install and launch
 
@@ -393,9 +413,12 @@ This check did not cover GPU execution or macOS/Linux.
 
 ## Citation and licensing
 
-The public reference currently available for PORTAL is the
-[Part I preprint](https://arxiv.org/abs/2512.00288). Its bibliographic entry is
-provided in [Documentation/manual_references.bib](Documentation/manual_references.bib).
+Please cite the [Part I preprint](https://arxiv.org/abs/2512.00288) for PORTAL's
+landscape-generation framework and the
+[Part II preprint](https://arxiv.org/abs/2612.35921) for benchmark-suite
+construction and experimental use, as applicable. Bibliographic entries for
+both papers are provided in
+[Documentation/manual_references.bib](Documentation/manual_references.bib).
 Software citation metadata is in [CITATION.cff](CITATION.cff).
 
 PORTAL-owned framework code is distributed under the [MIT license](LICENSE).
@@ -415,17 +438,20 @@ reported experiments or the algorithms available in Studio.
 
 ## Contributions and contacts
 
-- **PORTAL framework and methodology:** Danial Yazdani led the design of the
-  mathematical framework, generation and realization mechanisms,
-  suite-construction workflow, and JSON schema, with contributions and feedback
-  from coauthors.
+- **Mathematical framework, generator, and evaluator:** Danial Yazdani designed
+  the mathematical framework, generator, and evaluator, with feedback and
+  contributions from Mai Peng and coauthors.
+- **Suite generation, realization, workflow, and JSON:** Danial Yazdani designed
+  and implemented the suite-generation and realization mechanisms, curation
+  workflow, and JSON format and schema, with feedback and contributions from
+  coauthors.
 - **PORTAL Studio GUI:** Delaram Yazdani designed the GUI, with refinement
   through coauthor feedback and testing.
-- **Optimization algorithm implementations:** Delaram Yazdani and Mai Peng
+- **Optimization algorithm implementations:** Mai Peng and Delaram Yazdani
   implemented or adapted the published optimizers for PORTAL. Original method
   references and source acknowledgments are retained with the implementations.
 - **Benchmark recipe catalog:** Danial Yazdani and Shima F. Yazdi designed the
-  benchmark recipes.
+  benchmark recipes, with contributions and feedback from coauthors.
 
 For any issues, contact [Danial Yazdani](mailto:danial.yazdani@gmail.com),
 [Delaram Yazdani](mailto:delaram.yazdani@yahoo.com), or
